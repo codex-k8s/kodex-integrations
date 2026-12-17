@@ -1,11 +1,25 @@
 use_default_settings:
   engines:
     keep_only:
-      - duckduckgo
+{{- range .Values.searxng.engines }}
+      - {{ . }}
+{{- end }}
 {{- if .Values.searxng.contactURL }}
       - wikipedia
 general:
   contact_url: {{ .Values.searxng.contactURL | quote }}
+{{- end }}
+engines:
+{{- range .Values.searxng.engines }}
+  - name: {{ . }}
+    # Через CONNECT проходит только HTTPS по TCP.
+    enable_http3: false
+    disabled: false
+{{- if eq . "braveapi" }}
+    inactive: false
+    shortcut: brapi
+    results_per_page: 8
+{{- end }}
 {{- end }}
 # Не загружать внешние наборы правил и не выполнять добавочные запросы плагинов.
 plugins: {}

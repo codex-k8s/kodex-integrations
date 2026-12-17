@@ -1,0 +1,34 @@
+{{- if and .Values.managed (or .Values.searxng.enabled .Values.crawl4ai.enabled) }}
+{{- $names := list }}
+{{- range $name := list "searxng" "crawl4ai" }}
+{{- if (index $.Values $name).enabled }}{{ $names = append $names $name }}{{ end }}
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: {{ .Release.Namespace }}
+  name: search-integrations
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: {{ toJson $names }}
+    verbs: [get]
+  - apiGroups: [apps]
+    resources: [deployments/scale]
+    resourceNames: {{ toJson $names }}
+    verbs: [update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: {{ .Release.Namespace }}
+  name: search-integrations
+subjects:
+  - kind: ServiceAccount
+    name: control-plane
+    namespace: kodex-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: search-integrations
+{{- end }}

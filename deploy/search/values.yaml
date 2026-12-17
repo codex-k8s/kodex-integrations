@@ -1,5 +1,7 @@
 # Только полные ссылки на одобренные образы с @sha256. Секреты создаются отдельно.
 gatewayNamespace: ""
+# Оператор устанавливает серверы без запуска. Число реплик меняет control-plane.
+managed: false
 proxyIPv4: ""
 edgeImage: ""
 searxng:
@@ -7,9 +9,13 @@ searxng:
   image: ""
   edgeSecret: ""
   serverSecret: ""
+  engines: [duckduckgo]
+  braveSecret: ""
   # Только публичная страница контактов оператора. Пустое значение выключает Wikipedia.
   contactURL: ""
 crawl4ai:
+  # Отдельный прокси чтения с другим списком назначений. По умолчанию общий.
+  proxyIPv4: ""
   enabled: false
   image: ""
   edgeSecret: ""

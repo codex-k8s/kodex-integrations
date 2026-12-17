@@ -1,5 +1,7 @@
 """Проверка внутри изолированного сетевого пространства. Параметры передаёт smoke.py."""
 
+import asyncio
+import connect
 import http.client
 import json
 import socket
@@ -13,38 +15,40 @@ if not __debug__ or {name for _, name in socket.if_nameindex()} != {"lo"}:
     raise SystemExit("Expected assertions and loopback only")
 AUTH, service, operations = json.loads(input())
 search = "/search" in operations
-host = "ru.wikipedia.org" if search else "article.test"
+bing = search and operations["/search"]["input"]["query"]["engines"] == "bing"
+host = ("www.bing.com" if bing else "ru.wikipedia.org") if search else "article.test"
 link = "https://article.test/fixture"
 seen = []
 
 
-class Fixture(BaseHTTPRequestHandler):
-    """Только один тестовый источник с собственным TLS. Внешних соединений нет."""
+async def resolve(target, _blocked):
+    # Единственная подмена в прокси. Все назначения внутри изолированного loopback.
+    assert target == host
+    return "127.0.0.1"
 
-    def do_CONNECT(self):
-        assert self.path == host + ":443"
-        self.send_response(200)
-        self.end_headers()
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain("/mock/tls.pem")
-        with context.wrap_socket(self.connection, server_side=True) as conn:
-            Origin(conn, self.client_address, self.server)
 
+def run_tunnel():
+    connect.resolve = resolve
+    asyncio.run(connect.serve({"127.0.0.1"}, ["bing", "wikipedia"] if search else ["reader"], ()))
+
+
+class Origin(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
-
-class Origin(Fixture):
     def do_GET(self):
         assert self.headers["Host"] == host and not self.headers.get("Authorization")
         seen.append(self.path)
-        if search:
+        if bing:
+            body = ('<html><body><ol id="b_results"><li class="b_algo"><h2><a href="' + link +
+                    '">Fixture</a></h2><p>Synthetic text</p></li></ol></body></html>').encode()
+        elif search:
             body = json.dumps({"title": "Fixture", "description": "Synthetic text",
                                "content_urls": {"desktop": {"page": link}}}).encode()
         else:
             body = b"<article><h1>Fixture</h1><p>Synthetic text</p></article>"
         self.send_response(200)
-        self.send_header("Content-Type", "application/json" if search else "text/html")
+        self.send_header("Content-Type", "application/json" if search and not bing else "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -72,7 +76,11 @@ def call(path, auth=AUTH, body=None):
         connection.close()
 
 
-with HTTPServer(("127.0.0.1", 3128), Fixture) as proxy:
+with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("/mock/tls.pem")
+    proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
+    threading.Thread(target=run_tunnel, daemon=True).start()
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     for _ in range(160):
         probe = http.client.HTTPConnection("127.0.0.1", 8081, timeout=1)
@@ -92,11 +100,14 @@ with HTTPServer(("127.0.0.1", 3128), Fixture) as proxy:
     code, info = call(health)
     assert code == 200
     if search:
-        assert {item["name"] for item in info["engines"]} == {"duckduckgo", "wikipedia"}
+        assert {item["name"] for item in info["engines"]} == ({"bing"} if bing else {"duckduckgo", "wikipedia"})
         code, result = call("/search")
         assert code == 200 and not result["unresponsive_engines"]
         assert any(item["url"] == link for item in result["results"])
-        assert seen == ["/api/rest_v1/page/summary/Fixture"]
+        if bing:
+            assert len(seen) == 1 and seen[0].startswith("/search?q=fixture")
+        else:
+            assert seen == ["/api/rest_v1/page/summary/Fixture"]
     else:
         assert info["status"] == "ok"
         assert call("/md", body={"url": "https://127.0.0.1/", "f": "raw"})[0] == 400

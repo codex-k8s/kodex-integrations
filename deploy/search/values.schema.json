@@ -5,6 +5,7 @@
   "required": ["gatewayNamespace", "proxyIPv4", "edgeImage", "searxng", "crawl4ai"],
   "properties": {
     "gatewayNamespace": {"type": "string"},
+    "managed": {"type": "boolean"},
     "proxyIPv4": {"type": "string"},
     "edgeImage": {"type": "string"},
     "searxng": {
@@ -16,6 +17,8 @@
         "image": {"type": "string"},
         "edgeSecret": {"type": "string"},
         "serverSecret": {"type": "string"},
+        "engines": {"type": "array", "items": {"enum": ["bing", "duckduckgo", "braveapi"]}, "uniqueItems": true, "minItems": 1},
+        "braveSecret": {"type": "string"},
         "contactURL": {"type": "string", "maxLength": 256, "pattern": "^(https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}(/[a-zA-Z0-9._~/-]*)?)?$"}
       }
     },
@@ -24,6 +27,7 @@
       "additionalProperties": false,
       "required": ["enabled", "image", "edgeSecret"],
       "properties": {
+        "proxyIPv4": {"type": "string"},
         "enabled": {"type": "boolean"},
         "image": {"type": "string"},
         "edgeSecret": {"type": "string"}

@@ -82,7 +82,7 @@ def container(docker, spec, network, options, image):
         subprocess.run([*docker, "stop", "-t", "2", cid], stdout=subprocess.DEVNULL, timeout=10)
 
 
-def requests(app):
+def requests(app, engine):
     """Сверяем операции опубликованного пакета и допустимость тестовых входов."""
     source = (HERE.parent / app / "openapi.yaml").read_bytes()
     contract = yaml.safe_load(source)
@@ -90,7 +90,7 @@ def requests(app):
     origin = app + ".kodex-integrations.svc"
     assert contract["servers"] == [{"url": "https://" + origin}]
     examples = {
-        "/search": {"query": {"q": "fixture", "language": "ru-RU", "engines": "wikipedia", "format": "json"}},
+        "/search": {"query": {"q": "fixture", "language": "ru-RU", "engines": engine, "format": "json"}},
         "/md": {"body": {"url": "https://article.test/fixture", "f": "raw"}},
     }
     operations = {}
@@ -109,9 +109,13 @@ def requests(app):
     return origin, operations
 
 
-def smoke(root, app, cache):
+def smoke(root, app, cache, engine, reader):
     values = {"edgeImage": "docker.io/library/" + IMAGES["edge"], app + ".image": IMAGES[app],
               "searxng.contactURL": "https://operator.test/contact"}
+    if engine == "bing":
+        values.update({"searxng.engines": "{bing}", "searxng.contactURL": ""})
+    if reader:
+        values["crawl4ai.image"] = reader
     docs = {doc["kind"]: doc for doc in render([app], values=values)}
     edge, worker = docs["Deployment"]["spec"]["template"]["spec"]["containers"]
     assert worker["image"] == values[app + ".image"] and edge["image"] == values["edgeImage"]
@@ -120,10 +124,11 @@ def smoke(root, app, cache):
     config.mkdir()
     for name, body in docs["ConfigMap"]["data"].items():
         (config / name).write_text(body.replace("192.0.2.10:3128", "127.0.0.1:3128"))
-    origin, operations = requests(app)
+    origin, operations = requests(app, engine)
     tls(root / "edge", origin)
-    tls(root / "origin", "ru.wikipedia.org" if search else "article.test")
-    (root / "origin/probe.py").write_bytes((HERE / "probe.py").read_bytes())
+    tls(root / "origin", ("www.bing.com" if engine == "bing" else "ru.wikipedia.org") if search else "article.test")
+    for script in ("probe.py", "connect.py"):
+        (root / "origin" / script).write_bytes((HERE / script).read_bytes())
     auth = "Bearer " + secrets.token_hex(32)
     (root / "edge/authorization.sha256").write_text(hashlib.sha256(auth.encode()).hexdigest() + "\n")
     for path in root.glob("*/*"):
@@ -138,7 +143,7 @@ def smoke(root, app, cache):
         key = entry["name"]
         value = "127.0.0.1" if key == "PROXY_IPV4" else entry.get("value")
         options.extend(["-e", key if value is None else key + "=" + value])
-    image = IMAGES[app]
+    image = values[app + ".image"]
     if search:
         options.extend(["--tmpfs", "/var/cache/searxng:rw,nosuid,nodev,size=200m,uid=977,gid=977,mode=0770"])
     elif cache:
@@ -160,9 +165,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", choices=APPS)
     parser.add_argument("--crawl-layers", type=Path)
+    parser.add_argument("--engine", choices=["wikipedia", "bing"], default="bing")
+    parser.add_argument("--reader", help="Local reader image pinned by digest")
     args = parser.parse_args()
     verify_parameters()
     for name in [args.app] if args.app else APPS:
         with tempfile.TemporaryDirectory() as work:
-            smoke(Path(work), name, args.crawl_layers)
+            smoke(Path(work), name, args.crawl_layers, args.engine, args.reader)
             print(name, "PASS", "(Python layers only)" if name == "crawl4ai" and args.crawl_layers else "(full image)")

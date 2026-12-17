@@ -75,7 +75,7 @@ def verify(manifests, names, definitions):
             "podSelector": {"matchLabels": labels}, "policyTypes": ["Ingress", "Egress"],
             "ingress": [{"from": [{
                 "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "test-gateway"}},
-                "podSelector": {"matchLabels": {"app.kubernetes.io/name": "integration-gateway"}},
+                "podSelector": {"matchLabels": {"app.kubernetes.io/name": "integration-gateway", "app.kubernetes.io/component": "integration-worker"}},
             }], "ports": [{"protocol": "TCP", "port": 8443}]}],
             "egress": [{"to": [{"ipBlock": {"cidr": "192.0.2.10/32"}}],
                         "ports": [{"protocol": "TCP", "port": 3128}]}],
