@@ -54,13 +54,14 @@ class Origin(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def call(path, auth=AUTH, body=None):
-    operation = operations[path]
+def call(key, auth=AUTH, body=None, query=None):
+    operation = operations[key]
+    path = operation["path"]
     example = operation["input"]
     if body is None:
         body = example.get("body")
     if "query" in example:
-        path += "?" + urlencode(example["query"])
+        path += "?" + (query if query is not None else urlencode(example["query"]))
     connection = http.client.HTTPSConnection(service, 8443, timeout=12,
                                             context=ssl.create_default_context(cafile="/edge.crt"))
     try:
@@ -110,8 +111,14 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
             assert seen == ["/api/rest_v1/page/summary/Fixture"]
     else:
         assert info["status"] == "ok"
-        assert call("/md", body={"url": "https://127.0.0.1/", "f": "raw"})[0] == 400
-        code, result = call("/md")
-        assert code == 200 and "# Fixture" in result["markdown"] and "Synthetic text" in result["markdown"]
-        assert seen == ["/fixture"]
+        assert call("POST /md", body={"url": "https://127.0.0.1/", "f": "raw"})[0] == 400
+        for query in ("url=https://127.0.0.1/&f=raw", "url=https://article.test/&f=raw&f=raw",
+                      "url=https://article.test/&f=other", "url=https://article.test/%zz&f=raw"):
+            assert call("/md", query=query)[0] == 400
+        assert not seen
+        for operation in ("/md", "POST /md"):
+            assert call(operation, None)[0] == 403
+            code, result = call(operation)
+            assert code == 200 and "# Fixture" in result["markdown"] and "Synthetic text" in result["markdown"]
+        assert seen == ["/fixture?a=1&b=x%2By", "/fixture"]
     proxy.shutdown()

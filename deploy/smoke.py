@@ -91,7 +91,8 @@ def requests(app, engine):
     assert contract["servers"] == [{"url": "https://" + origin}]
     examples = {
         "/search": {"query": {"q": "fixture", "language": "ru-RU", "engines": engine, "format": "json"}},
-        "/md": {"body": {"url": "https://article.test/fixture", "f": "raw"}},
+        "/md": {"query": {"url": "https://article.test/fixture?a=1&b=x%2By", "f": "raw"}},
+        "POST /md": {"body": {"url": "https://article.test/fixture", "f": "raw"}},
     }
     operations = {}
     for capability in spec["capabilities"]:
@@ -100,12 +101,15 @@ def requests(app, engine):
         assert operation["sourceDigest"] == hashlib.sha256(source).hexdigest()
         assert operation["serverOrigin"] == "https://" + origin and operation["authScheme"] == "BEARER"
         assert contract["paths"][path][method.lower()]["operationId"] == operation["operationId"]
-        example = examples.get(path, {})
+        key = path if method == "GET" else method + " " + path
+        example = examples.get(key, {})
+        assert capability["risk"] == ("READ" if method == "GET" else "WRITE")
+        assert capability["approvalPolicy"] == ("NONE" if method == "GET" else "HUMAN_EACH_EFFECT")
         assert (spec["healthCheck"]["operation"] == capability["operation"]) == (not example)
         jsonschema.validate(example, operation["inputSchema"])
         limit = capability["outputFields"][0]["maximumLength"]
-        operations[path] = {"method": method, "input": example, "limit": limit}
-    assert len(operations) == len(spec["capabilities"]) == 2 and operations.keys() == contract["paths"].keys()
+        operations[key] = {"path": path, "method": method, "input": example, "limit": limit}
+    assert len(operations) == len(spec["capabilities"]) == sum(len(v) for v in contract["paths"].values())
     return origin, operations
 
 

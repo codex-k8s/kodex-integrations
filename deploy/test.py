@@ -216,6 +216,7 @@ def verify_tls(config, app, directory, auth):
             else:
                 assert call("/md", auth, "POST") == 200
                 assert call("/md", auth) == 403
+                assert call("/md?url=https%3A%2F%2Fexample.org&f=raw", auth) == 200
         finally:
             process.terminate()
             process.wait(timeout=5)

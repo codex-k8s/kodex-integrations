@@ -5,7 +5,7 @@
 | Путь для импорта | Операции | Что нужно на стороне сервера |
 | --- | --- | --- |
 | [searxng/package.json](searxng/package.json) | GET /config, GET /search | [SearXNG](https://docs.searxng.org/dev/search_api.html) с разрешённым форматом json. Выбор языка и источников в query. Список доступных систем ограничивает администратор сервера. |
-| [crawl4ai/package.json](crawl4ai/package.json) | GET /health, POST /md | [Crawl4AI](https://docs.crawl4ai.com/core/self-hosting/) с отключёнными опасными операциями и фильтрацией исходящих соединений. Запрос одной страницы с подтверждением. |
+| [crawl4ai/package.json](crawl4ai/package.json) | GET /health, GET /md, POST /md | [Crawl4AI](https://docs.crawl4ai.com/core/self-hosting/) с отключёнными опасными операциями и фильтрацией исходящих соединений. Выберите чтение одной страницы через GET или отдельную операцию POST с подтверждением. |
 
 ## Установка служб
 

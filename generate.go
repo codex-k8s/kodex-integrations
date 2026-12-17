@@ -28,9 +28,14 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
-		pkg, err := integrationpackage.DraftOpenAPIPackage(context.Background(), source, integrationpackage.OpenAPIImportOptions{
+		options := integrationpackage.OpenAPIImportOptions{
 			Version: "1.0.0", HealthOperationID: p.health, Description: p.description,
-			Choices: []integrationpackage.OpenAPIImportChoice{{OperationID: p.health, Risk: "READ", ApprovalPolicy: "NONE"}, {OperationID: p.operation, Risk: p.risk, ApprovalPolicy: p.approval}}})
+			Choices: []integrationpackage.OpenAPIImportChoice{{OperationID: p.health, Risk: "READ", ApprovalPolicy: "NONE"}, {OperationID: p.operation, Risk: p.risk, ApprovalPolicy: p.approval}}}
+		if p.name == "crawl4ai" {
+			options.Version = "1.1.0"
+			options.Choices = append(options.Choices, integrationpackage.OpenAPIImportChoice{OperationID: "crawlRead", Risk: "READ", ApprovalPolicy: "NONE"})
+		}
+		pkg, err := integrationpackage.DraftOpenAPIPackage(context.Background(), source, options)
 		if err != nil {
 			panic(fmt.Errorf("%s: %w", p.name, err))
 		}
@@ -48,15 +53,17 @@ func main() {
 			panic(err)
 		}
 		normalized, err := json.Marshal(pkg)
-		if err != nil || !bytes.Equal(normalized, canonical) || len(validated.Spec.Capabilities) != 2 {
+		if err != nil || !bytes.Equal(normalized, canonical) || len(validated.Spec.Capabilities) != len(options.Choices) {
 			panic("noncanonical integration")
 		}
 		for _, capability := range validated.Spec.Capabilities {
-			if capability.OpenAPI.OperationID != p.operation {
+			if capability.OpenAPI.OperationID == p.health {
 				continue
 			}
 			good, bad := `{"query":{"q":"публичный пример","language":"ru-RU","format":"json"}}`, `{"query":{"q":"пример","format":"html"}}`
-			if p.name == "crawl4ai" {
+			if capability.OpenAPI.OperationID == "crawlRead" {
+				good, bad = `{"query":{"url":"https://example.org/","f":"raw"}}`, `{"query":{"url":"file:///etc/hosts","f":"raw"}}`
+			} else if p.name == "crawl4ai" {
 				good, bad = `{"body":{"url":"https://example.org/","f":"raw"}}`, `{"body":{"url":"file:///etc/hosts","f":"raw"}}`
 			}
 			if _, err := capability.ValidateInput([]byte(good)); err != nil {

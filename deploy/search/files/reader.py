@@ -5,7 +5,7 @@ import json
 import os
 import re
 import ssl
-from urllib.parse import quote, urlsplit
+from urllib.parse import parse_qsl, quote, urlsplit
 
 from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
@@ -44,18 +44,28 @@ def fetch(url):
         connection.close()
 
 
+def parameters(environ):
+    """GET принимает только два query-поля. POST принимает только JSON без query."""
+    length = int(environ.get("CONTENT_LENGTH") or "0")
+    query = environ.get("QUERY_STRING", "")
+    if environ["REQUEST_METHOD"] == "GET":
+        if length or len(query) > 7168 or not query.isascii() or re.search(r"%(?![0-9A-Fa-f]{2})", query):
+            raise ValueError
+        return dict(parse_qsl(query, keep_blank_values=True, strict_parsing=True, errors="strict", max_num_fields=2))
+    if query or not 0 < length <= 4096 or environ.get("CONTENT_TYPE", "").split(";")[0] != "application/json":
+        raise ValueError
+    return json.loads(environ["wsgi.input"].read(length))
+
+
 def application(environ, start_response):
     """Не передаём входные заголовки, ошибки источника и отладочный вывод клиенту."""
     status, payload = "404 Not Found", b"{}"
     route = environ["REQUEST_METHOD"], environ["PATH_INFO"]
     if route == ("GET", "/health"):
         status, payload = "200 OK", b'{"status":"ok"}'
-    elif route == ("POST", "/md"):
+    elif route in (("GET", "/md"), ("POST", "/md")):
         try:
-            length = int(environ.get("CONTENT_LENGTH") or "0")
-            if not 0 < length <= 4096 or environ.get("CONTENT_TYPE", "").split(";")[0] != "application/json":
-                raise ValueError
-            body = json.loads(environ["wsgi.input"].read(length))
+            body = parameters(environ)
             if not isinstance(body, dict) or set(body) != {"url", "f"} or body["f"] != "raw":
                 raise ValueError
             page = fetch(body["url"])
@@ -70,5 +80,6 @@ def application(environ, start_response):
             status, payload = "400 Bad Request", b"{}"
         except Exception:
             status, payload = "502 Bad Gateway", b"{}"
-    start_response(status, [("Content-Type", "application/json"), ("Content-Length", str(len(payload)))])
+    start_response(status, [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
+                            ("Content-Length", str(len(payload)))])
     return [payload]
