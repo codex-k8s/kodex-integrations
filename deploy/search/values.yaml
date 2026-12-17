@@ -1,0 +1,13 @@
+# Только полные ссылки на одобренные образы с @sha256. Секреты создаются отдельно.
+gatewayNamespace: ""
+proxyIPv4: ""
+edgeImage: ""
+searxng:
+  enabled: false
+  image: ""
+  edgeSecret: ""
+  serverSecret: ""
+crawl4ai:
+  enabled: false
+  image: ""
+  edgeSecret: ""

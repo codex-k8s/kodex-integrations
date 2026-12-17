@@ -1,0 +1,165 @@
+{{- $v := .Values }}
+{{- $active := or $v.searxng.enabled $v.crawl4ai.enabled }}
+{{- $label := "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" }}
+{{- $image := "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$" }}
+{{- if $active }}
+{{- if ne .Release.Namespace "kodex-integrations" }}{{ fail "use the dedicated kodex-integrations namespace" }}{{ end }}
+{{- if not (regexMatch $label $v.gatewayNamespace) }}{{ fail "gatewayNamespace is required" }}{{ end }}
+{{- if not (regexMatch $image $v.edgeImage) }}{{ fail "pin the HAProxy image by digest" }}{{ end }}
+{{- if not (regexMatch "^[1-9][0-9]{0,2}([.](0|[1-9][0-9]{0,2})){3}$" $v.proxyIPv4) }}{{ fail "provide one external proxy IPv4" }}{{ end }}
+{{- range $index, $part := splitList "." $v.proxyIPv4 }}
+{{- if or (gt (atoi $part) 255) (and (eq $index 0) (or (eq $part "127") (ge (atoi $part) 224))) }}{{ fail "invalid proxy IPv4" }}{{ end }}
+{{- end }}
+{{- if hasPrefix "169.254." $v.proxyIPv4 }}{{ fail "link-local proxy is prohibited" }}{{ end }}
+{{- if and $v.searxng.enabled (or (eq $v.searxng.serverSecret $v.searxng.edgeSecret) (and $v.crawl4ai.enabled (eq $v.searxng.serverSecret $v.crawl4ai.edgeSecret))) }}{{ fail "use a dedicated server secret" }}{{ end }}
+{{- if and $v.searxng.enabled $v.crawl4ai.enabled (eq $v.searxng.edgeSecret $v.crawl4ai.edgeSecret) }}{{ fail "use dedicated edge secrets" }}{{ end }}
+{{- end }}
+{{- range $name := list "searxng" "crawl4ai" }}
+{{- $app := index $v $name }}
+{{- if $app.enabled }}
+{{- $search := eq $name "searxng" }}
+{{- if not (regexMatch $image $app.image) }}{{ fail "pin each application image by digest" }}{{ end }}
+{{- if not (regexMatch $label $app.edgeSecret) }}{{ fail "provide a dedicated edgeSecret" }}{{ end }}
+{{- if and $search (not (regexMatch $label $app.serverSecret)) }}{{ fail "provide serverSecret for SearXNG" }}{{ end }}
+{{- $edge := tpl ($.Files.Get "files/edge.cfg") (dict "name" $name "port" (ternary 8080 11235 $search) "health" (ternary "/healthz" "/health" $search) "Template" $.Template) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $v.gatewayNamespace | quote }}}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: integration-gateway}
+      ports: [{protocol: TCP, port: 8443}]
+  egress:
+    - to:
+        - ipBlock: {cidr: "{{ $v.proxyIPv4 }}/32"}
+      ports: [{protocol: TCP, port: 3128}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+data:
+  edge.cfg: |
+{{ $edge | indent 4 }}
+{{- if $search }}
+  settings.yml: |
+{{ tpl ($.Files.Get "files/settings.yml") $ | indent 4 }}
+{{- else }}
+  reader.py: |
+{{ $.Files.Get "files/reader.py" | indent 4 }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: {{ $name }}}
+  ports: [{name: https, protocol: TCP, port: 443, targetPort: 8443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: {{ $name }}}
+      annotations:
+        config-revision: {{ print $edge ($.Files.Get "files/reader.py") ($.Files.Get "files/settings.yml") $v.proxyIPv4 | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 10001
+        runAsNonRoot: true
+      containers:
+        - name: edge
+          image: {{ $v.edgeImage | quote }}
+          command: ["haproxy", "-db", "-f", "/etc/api/edge.cfg"]
+          ports: [{name: https, containerPort: 8443}]
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi, ephemeral-storage: 8Mi}
+            limits: {cpu: 250m, memory: 128Mi, ephemeral-storage: 32Mi}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8081}
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - {name: config, mountPath: /etc/api, readOnly: true}
+            - {name: edge, mountPath: /run/edge, readOnly: true}
+        - name: {{ $name }}
+          image: {{ $app.image | quote }}
+          securityContext:
+            runAsUser: {{ ternary 977 10002 $search }}
+            runAsGroup: {{ ternary 977 10002 $search }}
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: "1", memory: 1Gi, ephemeral-storage: 512Mi}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+{{- if $search }}
+            - {name: GRANIAN_HOST, value: "127.0.0.1"}
+            - {name: GRANIAN_PORT, value: "8080"}
+            - name: SEARXNG_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $app.serverSecret | quote }}, key: secret-key}
+{{- else }}
+            - {name: PROXY_IPV4, value: {{ $v.proxyIPv4 | quote }}}
+          command: ["gunicorn", "--chdir", "/etc/reader", "--bind", "127.0.0.1:11235", "--timeout", "20", "--log-level", "warning", "reader:application"]
+{{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+{{- if $search }}
+            - {name: config, mountPath: /etc/searxng, readOnly: true}
+            - {name: cache, mountPath: /var/cache/searxng}
+{{- else }}
+            - {name: config, mountPath: /etc/reader, readOnly: true}
+{{- end }}
+      volumes:
+        - name: edge
+          secret:
+            secretName: {{ $app.edgeSecret | quote }}
+            defaultMode: 288
+            items:
+              - {key: tls.pem, path: tls.pem}
+              - {key: authorization.sha256, path: authorization.sha256}
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: tmp
+          emptyDir: {sizeLimit: 128Mi}
+{{- if $search }}
+        - name: cache
+          emptyDir: {sizeLimit: 200Mi}
+{{- end }}
+{{- end }}
+{{- end }}

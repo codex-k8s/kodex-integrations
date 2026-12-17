@@ -1,0 +1,32 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gatewayNamespace", "proxyIPv4", "edgeImage", "searxng", "crawl4ai"],
+  "properties": {
+    "gatewayNamespace": {"type": "string"},
+    "proxyIPv4": {"type": "string"},
+    "edgeImage": {"type": "string"},
+    "searxng": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "edgeSecret", "serverSecret"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "edgeSecret": {"type": "string"},
+        "serverSecret": {"type": "string"}
+      }
+    },
+    "crawl4ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "edgeSecret"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "edgeSecret": {"type": "string"}
+      }
+    }
+  }
+}

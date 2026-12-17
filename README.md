@@ -7,6 +7,12 @@
 | [searxng/package.json](searxng/package.json) | GET /config, GET /search | [SearXNG](https://docs.searxng.org/dev/search_api.html) с разрешённым форматом json. Выбор языка и источников в query. Список доступных систем ограничивает администратор сервера. |
 | [crawl4ai/package.json](crawl4ai/package.json) | GET /health, POST /md | [Crawl4AI](https://docs.crawl4ai.com/core/self-hosting/) с отключёнными опасными операциями и фильтрацией исходящих соединений. Запрос одной страницы с подтверждением. |
 
+## Установка служб
+
+[Инструкция для оператора Kubernetes](deploy/README.md) описывает независимое
+включение SearXNG и ограниченного режима Crawl4AI, ссылки на готовые секреты,
+проверки TLS и требования к фильтрующему прокси. По умолчанию обе службы выключены.
+
 ## Проверка и импорт
 
 1. Соберите пакеты из открытых описаний. Нужна локальная копия Kodex с модулем integrationpackage. Команды выполняются из корня этого репозитория.
