@@ -22,6 +22,7 @@
 {{- if not (regexMatch $label $app.edgeSecret) }}{{ fail "provide a dedicated edgeSecret" }}{{ end }}
 {{- if and $search (not (regexMatch $label $app.serverSecret)) }}{{ fail "provide serverSecret for SearXNG" }}{{ end }}
 {{- $edge := tpl ($.Files.Get "files/edge.cfg") (dict "name" $name "port" (ternary 8080 11235 $search) "health" (ternary "/healthz" "/health" $search) "Template" $.Template) }}
+{{- $source := ternary (tpl ($.Files.Get "files/settings.yml") $) ($.Files.Get "files/reader.py") $search }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -52,13 +53,8 @@ metadata:
 data:
   edge.cfg: |
 {{ $edge | indent 4 }}
-{{- if $search }}
-  settings.yml: |
-{{ tpl ($.Files.Get "files/settings.yml") $ | indent 4 }}
-{{- else }}
-  reader.py: |
-{{ $.Files.Get "files/reader.py" | indent 4 }}
-{{- end }}
+  {{ ternary "settings.yml" "reader.py" $search }}: |
+{{ $source | indent 4 }}
 ---
 apiVersion: v1
 kind: Service
@@ -84,7 +80,7 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: {{ $name }}}
       annotations:
-        config-revision: {{ print $edge ($.Files.Get "files/reader.py") ($.Files.Get "files/settings.yml") $v.proxyIPv4 | sha256sum | quote }}
+        config-revision: {{ print $edge $source | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

@@ -1,6 +1,14 @@
 use_default_settings:
   engines:
-    keep_only: [duckduckgo, wikipedia]
+    keep_only:
+      - duckduckgo
+{{- if .Values.searxng.contactURL }}
+      - wikipedia
+general:
+  contact_url: {{ .Values.searxng.contactURL | quote }}
+{{- end }}
+# Не загружать внешние наборы правил и не выполнять добавочные запросы плагинов.
+plugins: {}
 server:
   method: GET
   limiter: false

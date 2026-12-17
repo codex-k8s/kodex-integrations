@@ -7,6 +7,8 @@ searxng:
   image: ""
   edgeSecret: ""
   serverSecret: ""
+  # Только публичная страница контактов оператора. Пустое значение выключает Wikipedia.
+  contactURL: ""
 crawl4ai:
   enabled: false
   image: ""

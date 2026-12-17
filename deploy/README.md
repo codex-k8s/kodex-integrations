@@ -57,7 +57,13 @@ Chart `deploy/search` предназначен для оператора отд�
   локально проверена на HAProxy 3.2.25.
 - `searxng.image` — официальный `searxng/searxng` с Granian, UID 977,
   настройками в `/etc/searxng` и кешем в `/var/cache/searxng`.
-  Начальный список ограничен DuckDuckGo и Wikipedia. JSON включён.
+  По умолчанию доступна DuckDuckGo. Для Wikipedia задайте
+  `searxng.contactURL` с публичной HTTPS-страницей связи оператора.
+  Адрес попадёт в конфигурацию и User-Agent запросов к Wikipedia.
+  Не указывайте данные доступа или персональный адрес. Пустое значение
+  исключает Wikipedia. JSON включён. Плагины отключены, поэтому SearXNG
+  не скачивает правила ClearURLs при запуске. Ссылки выдачи могут содержать
+  параметры отслеживания.
 - `crawl4ai.image` — официальный `unclecode/crawl4ai` с Gunicorn и
   `DefaultMarkdownGenerator`, доступными для UID 10002. Вместо запуска
   всего сервера используется [ограниченный обработчик](search/files/reader.py).
@@ -119,11 +125,61 @@ python3 -B deploy/test.py "$KUBERNETES_SCHEMA"
 подменены транспорт и генератор Markdown. Подлинные контейнеры, CNI,
 прокси и внешний поиск требуют отдельной живой проверки.
 
+## Автономная проверка приложений
+
+Для Linux amd64 нужны Python 3.12+ с PyYAML и jsonschema, Helm, OpenSSL,
+локальный Docker Engine на `/var/run/docker.sock` и заранее проверенные
+образы из [списка с SHA-256](smoke.py) в кеше Docker. Тест использует
+`--pull=never`. Самостоятельно он ничего не скачивает. Запуск из корня
+репозитория проверяет обе службы. Для одной укажите `--app searxng`
+или `--app crawl4ai`.
+
+```bash
+python3 -B deploy/smoke.py
+```
+
+Приложению доступен только loopback (`--network=none`), HAProxy использует
+то же изолированное пространство сети. Порты на узел не публикуются.
+Файловая система образов доступна только для чтения. Тест создаёт
+одноразовые сертификаты и реквизиты. Вместо внешнего прокси на loopback
+работает тестовый обработчик CONNECT с HTTPS-источником. Имена из пакетов
+внутри контейнера ведут на loopback. Проверяются SHA-256 описания API,
+входные данные по схеме пакета, имя TLS-сервера, отказ без Bearer и
+с неверным значением, готовность HAProxy и ответы в пределах лимита пакета.
+SearXNG получает синтетический ответ Wikipedia для запроса с `ru-RU`.
+Crawl4AI преобразует локальный HTML в Markdown, адрес с IP отклоняется.
+
+Если полный образ Crawl4AI слишком велик, доступна отдельная проверка
+Python-окружения на базе закешированного `python:3.14-slim-bookworm`
+по закреплённому дайджесту. Из него используется базовая система Debian.
+Вместо его `/usr/local` монтируются CPython 3.12, Gunicorn, Crawl4AI и
+зависимости из официального образа `unclecode/crawl4ai:0.9.6`.
+Подготовьте приватный каталог `CRAWL_LAYERS` из проверенного кеша OCI.
+
+- `manifest.json` должен содержать исходные байты манифеста linux/amd64
+  с SHA-256 `14bcdc57464635d7e1467753eb540e438b3f7b21b0423c8b69fa6dbf4f40658f`.
+- Скопируйте в тот же каталог четыре сжатых слоя из массива `layers`
+  с индексами 2, 3, 18 и 20, считая с нуля. Имя каждого файла совпадает
+  с SHA-256 из `digest` без префикса `sha256:`. Проверка сверяет хеши
+  до распаковки во временный каталог.
+
+```bash
+python3 -B deploy/smoke.py --crawl-layers "$CRAWL_LAYERS"
+```
+
+Результат `Python layers only` подтверждает работу обработчика с библиотекой.
+Совместимость полного образа Crawl4AI проверяйте отдельно перед установкой.
+Ни один из этих запусков не проверяет CNI, шлюз Kodex, реальный прокси,
+внешние поисковые системы или доступность страниц в интернете.
+
 ## Документация поставщиков
 
 - [SearXNG в контейнере](https://docs.searxng.org/admin/installation-docker.html),
   [прокси](https://docs.searxng.org/admin/settings/settings_outgoing.html),
-  [список систем](https://docs.searxng.org/admin/settings/settings.html).
+  [список систем](https://docs.searxng.org/admin/settings/settings.html),
+  [контакт оператора](https://docs.searxng.org/admin/settings/settings_general.html).
+- [Изоляция сети Docker](https://docs.docker.com/engine/network/drivers/none/),
+  [параметры запуска](https://docs.docker.com/reference/cli/docker/container/run/).
 - [Crawl4AI](https://docs.crawl4ai.com/core/self-hosting/),
   [генератор Markdown](https://github.com/unclecode/crawl4ai/blob/main/crawl4ai/markdown_generation_strategy.py),
   [поставка Gunicorn](https://github.com/unclecode/crawl4ai/blob/main/deploy/docker/supervisord.conf).

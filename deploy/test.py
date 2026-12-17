@@ -30,7 +30,7 @@ SCHEMA_NAMES = {
 }
 
 
-def render(names, invalid=None):
+def render(names, invalid=None, *, values=None):
     """Имена и координаты образов существуют только внутри синтетической проверки."""
     flags = {
         "gatewayNamespace": "test-gateway",
@@ -42,6 +42,7 @@ def render(names, invalid=None):
         flags[app + ".enabled"] = "true"
         flags[app + ".image"] = f"test.invalid/{app}@sha256:" + str(i + 2) * 64
         flags[app + ".edgeSecret"] = app + "-test"
+    flags.update(values or {})
     flags.update(invalid or {})
     args = ["helm", "template", "test", str(CHART), "--namespace", NAMESPACE]
     for key, value in flags.items():
@@ -238,6 +239,32 @@ def verify_edge(config, app):
         verify_tls(cfg.read_text(), app, directory, auth)
 
 
+def verify_parameters():
+    """Проверяем выбор источников, смену ревизии и отказ для неверных значений."""
+    contact = "https://operator.test/contact"
+    revisions = []
+    for value in ("", contact, "https://operator.test/help"):
+        docs = render(APPS, values={"searxng.contactURL": value})
+        search = {doc["kind"]: doc for doc in docs if doc["metadata"]["name"] == "searxng"}
+        settings = yaml.safe_load(search["ConfigMap"]["data"]["settings.yml"])
+        engines = ["duckduckgo", "wikipedia"] if value else ["duckduckgo"]
+        assert settings["use_default_settings"]["engines"]["keep_only"] == engines
+        assert settings.get("general", {}).get("contact_url", "") == value
+        assert settings["plugins"] == {}
+        pod = search["Deployment"]["spec"]["template"]
+        revisions.append(pod["metadata"]["annotations"]["config-revision"])
+    assert len(set(revisions)) == 3
+    for invalid in (
+        {"searxng.contactURL": "https://user@example.org/"}, {"searxng.contactURL": "http://example.org"},
+        {"searxng.contactURL": "https://example.org/?private"},
+        {"proxyIPv4": "169.254.169.254"}, {"proxyIPv4": "0.0.0.0/0"}, {"proxyIPv4": "127.0.0.1"},
+        {"edgeImage": "test.invalid/edge:latest"}, {"searxng.image": ""}, {"crawl4ai.edgeSecret": "searxng-test"},
+        {"gatewayNamespace": ""}, {"searxng.serverSecret": ""},
+        {"searxng.serverSecret":"searxng-test"}, {"searxng.enabled":"false-string"}, {"crawl4ai.token": "invalid"},
+    ):
+        render(APPS, invalid)
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Assertions required")
@@ -252,11 +279,5 @@ if __name__ == "__main__":
     subprocess.run(["helm", "lint", "--strict", CHART], check=True)
     for names in ((), APPS[:1], APPS[1:], APPS):
         verify(render(names), names, definitions)
-    for invalid in (
-        {"proxyIPv4": "169.254.169.254"}, {"proxyIPv4": "0.0.0.0/0"}, {"proxyIPv4": "127.0.0.1"},
-        {"edgeImage": "test.invalid/edge:latest"}, {"searxng.image": ""}, {"crawl4ai.edgeSecret": "searxng-test"},
-        {"gatewayNamespace": ""}, {"searxng.serverSecret": ""},
-        {"searxng.serverSecret":"searxng-test"}, {"searxng.enabled":"false-string"}, {"crawl4ai.token": "invalid"},
-    ):
-        render(APPS, invalid)
+    verify_parameters()
     print("Synthetic checks passed")
