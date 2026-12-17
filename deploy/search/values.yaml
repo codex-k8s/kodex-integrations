@@ -10,6 +10,9 @@ searxng:
   edgeSecret: ""
   serverSecret: ""
   engines: [duckduckgo]
+  defaultLanguage: auto
+  # Пустое значение сохраняет штатный выбор региона по языку запроса.
+  bingMarket: ""
   braveSecret: ""
   # Только публичная страница контактов оператора. Пустое значение выключает Wikipedia.
   contactURL: ""

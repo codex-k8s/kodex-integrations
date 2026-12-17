@@ -15,6 +15,7 @@
 {{- if hasPrefix "169.254." $proxy }}{{ fail "link-local proxy is prohibited" }}{{ end }}
 {{- end }}
 {{- if $v.searxng.enabled }}
+{{- if and $v.searxng.bingMarket (not (has "bing" $v.searxng.engines)) }}{{ fail "bingMarket requires bing" }}{{ end }}
 {{- if has "braveapi" $v.searxng.engines }}
 {{- if or (not (regexMatch $label $v.searxng.braveSecret)) (has $v.searxng.braveSecret (list $v.searxng.serverSecret $v.searxng.edgeSecret $v.crawl4ai.edgeSecret)) }}{{ fail "provide dedicated braveSecret" }}{{ end }}
 {{- else if $v.searxng.braveSecret }}{{ fail "unexpected braveSecret" }}{{ end }}
@@ -29,6 +30,15 @@
 {{- $proxy := ternary $v.proxyIPv4 (default $v.proxyIPv4 $v.crawl4ai.proxyIPv4) $search }}
 {{- $provider := and $search (has "braveapi" $v.searxng.engines) }}
 {{- $bootstrap := ternary ($.Files.Get "files/provider.py") "" $provider }}
+{{- $modules := dict }}
+{{- if $search }}
+{{- range $engine := list "bing" "braveapi" }}
+{{- if has $engine $v.searxng.engines }}
+{{- $module := printf "kodex_%s.py" $engine }}
+{{- $_ := set $modules $module ($.Files.Get (printf "files/%s" $module)) }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $replicas := 1 }}
 {{- if $v.managed }}
 {{- $replicas = 0 }}
@@ -70,6 +80,10 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   name: {{ $name }}
 data:
+{{- range $module, $body := $modules }}
+  {{ $module }}: |
+{{ $body | indent 4 }}
+{{- end }}
   edge.cfg: |
 {{ $edge | indent 4 }}
 {{- if $provider }}
@@ -110,7 +124,7 @@ spec:
         integrations.kodex.io/managed: search
 {{- end }}
       annotations:
-        config-revision: {{ print $edge $source $bootstrap | sha256sum | quote }}
+        config-revision: {{ print $edge $source $bootstrap ($modules | toJson) | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -187,6 +201,9 @@ spec:
 {{- if $search }}
             - {name: {{ ternary "settings" "config" $provider }}, mountPath: /etc/searxng, readOnly: true}
             - {name: cache, mountPath: /var/cache/searxng}
+{{- range $module, $_ := $modules }}
+            - {name: config, subPath: {{ $module }}, mountPath: /usr/local/searxng/searx/engines/{{ $module }}, readOnly: true}
+{{- end }}
 {{- else }}
             - {name: config, mountPath: /etc/reader, readOnly: true}
 {{- end }}

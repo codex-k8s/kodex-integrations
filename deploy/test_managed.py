@@ -18,6 +18,7 @@ import yaml
 
 import connect
 import local
+from search.files.provider import materialize
 from test import APPS, SCHEMA, SCHEMA_NAMES, render
 
 
@@ -54,13 +55,25 @@ class Managed(unittest.TestCase):
                              [{"kind": "ServiceAccount", "name": "control-plane", "namespace": "kodex-system"}])
 
     def test_sources(self):
-        params = {"searxng.engines": "{bing,braveapi}", "searxng.braveSecret": "provider"}
+        params = {"searxng.engines": "{bing,braveapi}", "searxng.braveSecret": "provider",
+                  "searxng.bingMarket": "en-GB", "searxng.defaultLanguage": "ru-RU"}
         docs = {d["kind"]: d for d in render(["searxng"], values=params)}
         settings = yaml.safe_load(docs["ConfigMap"]["data"]["settings.yml"])
         self.assertEqual(settings["use_default_settings"]["engines"]["keep_only"], ["bing", "braveapi"])
         self.assertTrue(all(not e["disabled"] and not e["enable_http3"] and "api_key" not in e
                             for e in settings["engines"]))
         pod = docs["Deployment"]["spec"]["template"]["spec"]
+        self.assertEqual(settings["search"]["default_lang"], "ru-RU")
+        self.assertEqual(settings["engines"][0]["market"], "en-GB")
+        code = docs["ConfigMap"]["data"]
+        mounts = pod["containers"][1]["volumeMounts"]
+        for entry in settings["engines"]:
+            module = "kodex_" + entry["name"]
+            self.assertEqual(entry["engine"], module)
+            path = module + ".py"
+            self.assertIn(path, code)
+            self.assertIn({"name": "config", "subPath": path,
+                           "mountPath": "/usr/local/searxng/searx/engines/" + path, "readOnly": True}, mounts)
         init, = pod["initContainers"]
         self.assertEqual(init["name"], "provider-settings")
         for worker in pod["containers"]:
@@ -68,8 +81,27 @@ class Managed(unittest.TestCase):
         for invalid in ({"searxng.braveSecret": "test-key"}, {"searxng.engines": "{braveapi}"},
                         {"searxng.engines": "{arbitrary}"}, {"searxng.engines": "{bing,bing}"},
                         {**params, "searxng.braveSecret": "test-server"},
-                        {"managed": "true"}, {"crawl4ai.proxyIPv4": "127.0.0.1"}):
+                        {"managed": "true"}, {"crawl4ai.proxyIPv4": "127.0.0.1"},
+                        {"searxng.bingMarket": "en-GB"}, {**params, "searxng.bingMarket": "invalid"},
+                        {**params, "searxng.defaultLanguage": "other"}):
             render(APPS, invalid)
+
+    def test_provider(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            settings, key, output = (folder / part for part in ("settings", "input", "output"))
+            settings.write_text("engines: [{name: bing}, {name: braveapi}]")
+            for bad in ("", "X" * 15, "X" * 513, "X" * 20 + "\n", "X" * 10 + " " + "X" * 10):
+                key.write_text(bad)
+                with self.assertRaises(SystemExit):
+                    materialize(settings, key, output)
+                self.assertFalse(output.exists())
+            key.write_text("X" * 32)
+            materialize(settings, key, output)
+            self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+            bing, brave = yaml.safe_load(output.read_text())["engines"]
+            self.assertNotIn("api_key", bing)
+            self.assertTrue(brave["api_key"] == key.read_text())
 
     def test_credentials(self):
         with tempfile.TemporaryDirectory() as work, patch.object(local, "create") as create:

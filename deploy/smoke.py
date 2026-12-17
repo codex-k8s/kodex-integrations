@@ -113,11 +113,15 @@ def requests(app, engine):
     return origin, operations
 
 
-def smoke(root, app, cache, engine, reader):
+def smoke(root, app, cache, engine, reader, scenario):
     values = {"edgeImage": "docker.io/library/" + IMAGES["edge"], app + ".image": IMAGES[app],
               "searxng.contactURL": "https://operator.test/contact"}
     if engine == "bing":
         values.update({"searxng.engines": "{bing}", "searxng.contactURL": ""})
+        if scenario == "captcha":
+            values.update({"searxng.defaultLanguage": "en-US", "searxng.bingMarket": "en-GB"})
+    elif engine == "braveapi":
+        values.update({"searxng.engines": "{braveapi}", "searxng.braveSecret": "fake-key", "searxng.contactURL": ""})
     if reader:
         values["crawl4ai.image"] = reader
     docs = {doc["kind"]: doc for doc in render([app], values=values)}
@@ -130,7 +134,16 @@ def smoke(root, app, cache, engine, reader):
         (config / name).write_text(body.replace("192.0.2.10:3128", "127.0.0.1:3128"))
     origin, operations = requests(app, engine)
     tls(root / "edge", origin)
-    tls(root / "origin", ("www.bing.com" if engine == "bing" else "ru.wikipedia.org") if search else "article.test")
+    hosts = {"bing": "www.bing.com", "braveapi": "api.search.brave.com", "wikipedia": "ru.wikipedia.org"}
+    tls(root / "origin", hosts[engine] if search else "article.test")
+    if search and engine == "braveapi":
+        # Только фиктивные данные автономной проверки, внешние реквизиты не используются.
+        from search.files.provider import materialize
+        fake = root / "fake"
+        fake.write_text("synthetic-value-for-isolated-probe")
+        settings = config / "settings.yml"
+        materialize(settings, fake, settings)
+        fake.unlink()
     for script in ("probe.py", "connect.py"):
         (root / "origin" / script).write_bytes((HERE / script).read_bytes())
     auth = "Bearer " + secrets.token_hex(32)
@@ -149,6 +162,10 @@ def smoke(root, app, cache, engine, reader):
         options.extend(["-e", key if value is None else key + "=" + value])
     image = values[app + ".image"]
     if search:
+        for entry in worker["volumeMounts"]:
+            if "subPath" in entry:
+                assert entry["readOnly"] and entry["name"] == "config"
+                options.extend(mount(config / entry["subPath"], entry["mountPath"]))
         options.extend(["--tmpfs", "/var/cache/searxng:rw,nosuid,nodev,size=200m,uid=977,gid=977,mode=0770"])
     elif cache:
         options.extend(mount(python_runtime(cache, root / "runtime"), "/usr/local"))
@@ -158,7 +175,7 @@ def smoke(root, app, cache, engine, reader):
     with container(docker, worker, "none", options, image) as cid:
         with container(docker, edge, "container:" + cid, sidecar, IMAGES["edge"]):
             interpreter = "/usr/local/searxng/.venv/bin/python" if search else "python"
-            payload = json.dumps([auth, origin, operations]) + "\n"
+            payload = json.dumps([auth, origin, operations, scenario]) + "\n"
             subprocess.run([*docker, "exec", "-i", cid, interpreter, "-B", "/mock/probe.py"],
                            input=payload, text=True, timeout=65, check=True)
 
@@ -169,11 +186,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--app", choices=APPS)
     parser.add_argument("--crawl-layers", type=Path)
-    parser.add_argument("--engine", choices=["wikipedia", "bing"], default="bing")
+    parser.add_argument("--engine", choices=["wikipedia", "bing", "braveapi"], default="bing")
     parser.add_argument("--reader", help="Local reader image pinned by digest")
     args = parser.parse_args()
     verify_parameters()
     for name in [args.app] if args.app else APPS:
-        with tempfile.TemporaryDirectory() as work:
-            smoke(Path(work), name, args.crawl_layers, args.engine, args.reader)
-            print(name, "PASS", "(Python layers only)" if name == "crawl4ai" and args.crawl_layers else "(full image)")
+        scenarios = ["normal"]
+        if name == "searxng" and args.engine == "bing":
+            # Ошибка движка приостанавливает следующие запросы, поэтому проверки запускаются раздельно.
+            scenarios = ["captcha", "quota", "unknown", "redirect"]
+        for scenario in scenarios:
+            with tempfile.TemporaryDirectory() as work:
+                smoke(Path(work), name, args.crawl_layers, args.engine, args.reader, scenario)
+                print(name, scenario, "PASS", "(Python layers only)" if name == "crawl4ai" and args.crawl_layers
+                      else "(full image)", flush=True)

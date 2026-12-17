@@ -69,7 +69,9 @@ def application(environ, start_response):
             if not isinstance(body, dict) or set(body) != {"url", "f"} or body["f"] != "raw":
                 raise ValueError
             page = fetch(body["url"])
-            markdown = DefaultMarkdownGenerator().generate_markdown(page, base_url=body["url"]).raw_markdown
+            # Оставляем текст ссылок и таблицы. Внешние изображения и схемы URL не переносим в Markdown.
+            generator = DefaultMarkdownGenerator(options={"ignore_images": True, "ignore_links": True, "body_width": 0})
+            markdown = generator.generate_markdown(page, base_url=body["url"]).raw_markdown
             if not markdown.strip() or markdown.startswith("Error converting HTML"):
                 raise OSError
             payload = json.dumps({"markdown": markdown}, ensure_ascii=False).encode()

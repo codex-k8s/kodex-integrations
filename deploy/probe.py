@@ -8,15 +8,17 @@ import socket
 import ssl
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 if not __debug__ or {name for _, name in socket.if_nameindex()} != {"lo"}:
     raise SystemExit("Expected assertions and loopback only")
-AUTH, service, operations = json.loads(input())
+AUTH, service, operations, scenario = json.loads(input())
 search = "/search" in operations
-bing = search and operations["/search"]["input"]["query"]["engines"] == "bing"
-host = ("www.bing.com" if bing else "ru.wikipedia.org") if search else "article.test"
+engine = operations["/search"]["input"]["query"]["engines"] if search else "reader"
+bing = engine == "bing"
+host = {"bing": "www.bing.com", "wikipedia": "ru.wikipedia.org",
+        "braveapi": "api.search.brave.com", "reader": "article.test"}[engine]
 link = "https://article.test/fixture"
 seen = []
 
@@ -29,7 +31,7 @@ async def resolve(target, _blocked):
 
 def run_tunnel():
     connect.resolve = resolve
-    asyncio.run(connect.serve({"127.0.0.1"}, ["bing", "wikipedia"] if search else ["reader"], ()))
+    asyncio.run(connect.serve({"127.0.0.1"}, [engine], ()))
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -39,15 +41,39 @@ class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
         assert self.headers["Host"] == host and not self.headers.get("Authorization")
         seen.append(self.path)
-        if bing:
+        status = 200
+        if engine == "braveapi":
+            assert self.headers["X-Subscription-Token"] == "synthetic-value-for-isolated-probe"
+            if len(seen) == 1:
+                body = json.dumps({"web": {"results": [{"type":"search_result", "url":link, "title":"Fixture",
+                                                        "description":"Synthetic text"}]}}).encode()
+            else:
+                status, body = 302, b""
+        elif bing and len(seen) == 2:
+            body = b'<html><ol id="b_results"><li class="b_no">No results</li></ol></html>'
+        elif bing and len(seen) == 3:
+            status, body = {
+                "captcha": (200, b'<html><div id="b_captcha"></div></html>'),
+                "quota": (429, b""),
+                "unknown": (200, b"<html>Unrecognized response</html>"),
+                "redirect": (302, b""),
+            }[scenario]
+        elif bing:
             body = ('<html><body><ol id="b_results"><li class="b_algo"><h2><a href="' + link +
                     '">Fixture</a></h2><p>Synthetic text</p></li></ol></body></html>').encode()
         elif search:
             body = json.dumps({"title": "Fixture", "description": "Synthetic text",
                                "content_urls": {"desktop": {"page": link}}}).encode()
+        elif self.path == "/redirect":
+            status, body = 302, b""
         else:
-            body = b"<article><h1>Fixture</h1><p>Synthetic text</p></article>"
-        self.send_response(200)
+            body = (b'<meta http-equiv="refresh" content="0;url=/extra"><article><h1>Fixture</h1>'
+                    b'<script src="/other">hidden()</script><img src="/extra"><iframe src="/extra"></iframe>'
+                    b'<a href="javascript:alert(1)">Text</a><p>Synthetic text</p><table>'
+                    b'<tr><th>One</th><th>Two</th></tr><tr><td>A</td><td>12</td></tr></table></article>')
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "https://" + host + "/extra")
         self.send_header("Content-Type", "application/json" if search and not bing else "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -101,12 +127,30 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
     code, info = call(health)
     assert code == 200
     if search:
-        assert {item["name"] for item in info["engines"]} == ({"bing"} if bing else {"duckduckgo", "wikipedia"})
+        expected = {"duckduckgo", "wikipedia"} if engine == "wikipedia" else {engine}
+        assert {item["name"] for item in info["engines"]} == expected
+        assert "synthetic-value-for-isolated-probe" not in json.dumps(info)
         code, result = call("/search")
         assert code == 200 and not result["unresponsive_engines"]
         assert any(item["url"] == link for item in result["results"])
         if bing:
             assert len(seen) == 1 and seen[0].startswith("/search?q=fixture")
+            query = parse_qs(urlsplit(seen[0]).query)
+            assert query["setlang"] == ["ru"]
+            if scenario == "captcha":
+                assert query["mkt"] == ["en-gb"] and "cc" not in query
+            else:
+                assert "mkt" not in query
+            code, result = call("/search", query="q=empty&language=ru-RU&engines=bing&format=json")
+            assert code == 200 and result["results"] == [] and result["unresponsive_engines"] == []
+            code, result = call("/search", query="q=issue&language=ru-RU&engines=bing&format=json")
+            errors = {"captcha":"CAPTCHA", "quota":"too many requests", "unknown":"parsing error", "redirect":"access denied"}
+            assert code == 200 and result["results"] == [] and len(seen) == 3
+            assert result["unresponsive_engines"] == [["bing",errors[scenario]]], result["unresponsive_engines"]
+        elif engine == "braveapi":
+            code, result = call("/search", query="q=redirect&engines=braveapi&format=json")
+            assert code == 200 and not result["results"] and len(seen) == 2
+            assert result["unresponsive_engines"] == [["braveapi", "server API error"]]
         else:
             assert seen == ["/api/rest_v1/page/summary/Fixture"]
     else:
@@ -120,5 +164,9 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
             assert call(operation, None)[0] == 403
             code, result = call(operation)
             assert code == 200 and "# Fixture" in result["markdown"] and "Synthetic text" in result["markdown"]
-        assert seen == ["/fixture?a=1&b=x%2By", "/fixture"]
+            text = result["markdown"]
+            assert all(item in text for item in ("| One | Two |", "| --- | --- |", "| A | 12 |"))
+            assert all(item not in text for item in ("javascript:", "/extra", "/other", "hidden()"))
+        assert call("/md", query="url=https://article.test/redirect&f=raw")[0] == 502
+        assert seen == ["/fixture?a=1&b=x%2By", "/fixture", "/redirect"]
     proxy.shutdown()

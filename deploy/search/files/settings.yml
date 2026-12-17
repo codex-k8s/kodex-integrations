@@ -15,7 +15,11 @@ engines:
     # Через CONNECT проходит только HTTPS по TCP.
     enable_http3: false
     disabled: false
-{{- if eq . "braveapi" }}
+{{- if eq . "bing" }}
+    engine: kodex_bing
+    market: {{ $.Values.searxng.bingMarket | quote }}
+{{- else if eq . "braveapi" }}
+    engine: kodex_braveapi
     inactive: false
     shortcut: brapi
     results_per_page: 8
@@ -27,6 +31,7 @@ server:
   method: GET
   limiter: false
 search:
+  default_lang: {{ .Values.searxng.defaultLanguage | quote }}
   formats: [html, json]
 outgoing:
   request_timeout: 6
