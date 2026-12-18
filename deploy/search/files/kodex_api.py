@@ -1,6 +1,7 @@
 """Представление поиска для контракта OpenAPI с бюджетом 16 КиБ на JSON."""
 
 import json
+import re
 
 LIMIT = 16 * 1024
 
@@ -24,6 +25,11 @@ def project(data, engines):
         item = {key: row[key] for key in ("engine", "title", "url", "content", "img_src", "source",
                                           "resolution", "publishedDate", "category") if row.get(key)}
         if not str(item.get("url", "")).startswith(("https://", "http://")):
+            continue
+        # Служебная карточка ответа в выдаче Яндекса не ведёт на первоисточник.
+        if item.get("engine") == "yandex" and re.match(
+            r"^https?://(?:www\.)?yandex\.ru/genanswer_fake_", item["url"], re.IGNORECASE
+        ):
             continue
         if not str(item.get("img_src", "")).startswith(("https://", "http://")):
             item.pop("img_src", None)

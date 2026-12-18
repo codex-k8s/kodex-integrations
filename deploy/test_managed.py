@@ -24,6 +24,15 @@ from test import APPS, SCHEMA, SCHEMA_NAMES, render
 
 
 class Managed(unittest.TestCase):
+    def test_synthetic_answer_is_not_a_source(self):
+        stub = {"engine": "yandex", "title": "GENANSWER_BSA", "url": "http://yandex.ru/genanswer_fake_BSA"}
+        valid = [dict(stub, url="https://example.org/genanswer_fake_BSA"),
+                 dict(stub, url="https://yandex.ru/articles/1")]
+        source = {"query": "тест", "unresponsive_engines": [], "results": [stub, *valid]}
+        data = json.loads(project(source, {}))
+        self.assertEqual(data["results"], valid)
+        self.assertEqual((data["page_results"], data["omitted_results"]), (3, 1))
+
     def test_image_budget(self):
         source = {"query": "тест", "unresponsive_engines": [["bing", "CAPTCHA"]],
                   "results": [{"url": "https://example.org/" + "x" * 17000}]}
