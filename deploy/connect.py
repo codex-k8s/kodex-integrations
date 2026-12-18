@@ -74,7 +74,9 @@ async def resolve(host, blocked):
                 host + ".", 443, family=family, type=socket.SOCK_STREAM
             )
         except socket.gaierror as error:
-            if error.errno == socket.EAI_NODATA:
+            # Для CNAME без AAAA getaddrinfo может вернуть EAI_NONAME.
+            # Без проверенного публичного IPv4 соединение всё равно запрещено.
+            if error.errno == socket.EAI_NODATA or (family == socket.AF_INET6 and error.errno == socket.EAI_NONAME):
                 return []
             raise
         return [r[4][0] for r in records]

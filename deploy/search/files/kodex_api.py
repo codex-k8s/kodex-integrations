@@ -28,7 +28,8 @@ def project(data, engines):
             continue
         # Служебная карточка ответа в выдаче Яндекса не ведёт на первоисточник.
         if item.get("engine") == "yandex" and re.match(
-            r"^https?://(?:www\.)?yandex\.ru/genanswer_fake_", item["url"], re.IGNORECASE
+            r"^https?://(?:www\.)?yandex\.ru/(?:genanswer_fake_|ecom_group_encyclopedia(?:[?#]|$))",
+            item["url"], re.IGNORECASE
         ):
             continue
         if not str(item.get("img_src", "")).startswith(("https://", "http://")):

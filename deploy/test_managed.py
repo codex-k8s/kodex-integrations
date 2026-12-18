@@ -28,10 +28,13 @@ class Managed(unittest.TestCase):
         stub = {"engine": "yandex", "title": "GENANSWER_BSA", "url": "http://yandex.ru/genanswer_fake_BSA"}
         valid = [dict(stub, url="https://example.org/genanswer_fake_BSA"),
                  dict(stub, url="https://yandex.ru/articles/1")]
-        source = {"query": "тест", "unresponsive_engines": [], "results": [stub, *valid]}
+        card = {"engine": "yandex", "title": "ECOM_GROUP_ENCYCLOPEDIA",
+                "url": "https://yandex.ru/ecom_group_encyclopedia?from=upper"}
+        valid.append(dict(card, url="https://example.org/ecom_group_encyclopedia?from=upper"))
+        source = {"query": "тест", "unresponsive_engines": [], "results": [stub, card, *valid]}
         data = json.loads(project(source, {}))
         self.assertEqual(data["results"], valid)
-        self.assertEqual((data["page_results"], data["omitted_results"]), (3, 1))
+        self.assertEqual((data["page_results"], data["omitted_results"]), (5, 2))
 
     def test_image_budget(self):
         source = {"query": "тест", "unresponsive_engines": [["bing", "CAPTCHA"]],
@@ -195,6 +198,19 @@ class Filter(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 connect.validate([allowed, item], (ipaddress.ip_network("8.8.8.0/24"),))
         self.assertEqual(connect.validate([allowed, "2606:4700:4700::1111"], ()), allowed)
+
+    async def test_public_ipv4_without_aaaa(self):
+        async def mock(_, __, family, **kwargs):
+            if family == socket.AF_INET:
+                return [(None, None, None, None, ("93.184.216.34", 443))]
+            raise socket.gaierror(code, "No IPv6 address")
+
+        with patch.object(asyncio.get_running_loop(), "getaddrinfo", mock):
+            for code in (socket.EAI_NONAME, socket.EAI_NODATA):
+                self.assertEqual(await connect.resolve("html.duckduckgo.com", ()), "93.184.216.34")
+            for code in (socket.EAI_FAIL, socket.EAI_AGAIN):
+                with self.assertRaises(socket.gaierror):
+                    await connect.resolve("html.duckduckgo.com", ())
 
     async def test_no_partial_dns(self):
         async def mock(_, __, family, **kwargs):
