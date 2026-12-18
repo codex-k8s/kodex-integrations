@@ -165,7 +165,7 @@ def verify_images(reader, connection, response, request):
         {"url": "https://shop.example.org/cover.jpeg"},
         {"url": "https://shop.example.org/products/b.png", "alt": "П-13", "href": "https://shop.example.org/p/b"},
         {"url": "https://shop.example.org/c.jpg", "alt": "П-14", "href": "https://shop.example.org/p/c"},
-        {"url": "https://shop.example.org/logo.gif"},
+        {"url": "https://shop.example.org/other.jpg"},
     ]})
     assert connection.request.call_count == calls + 1
     file = "f0837779-b5ef-4c48-bfaa-123456789012"
@@ -184,6 +184,22 @@ def verify_images(reader, connection, response, request):
     assert request(base) == ("200 OK", {"markdown": "Readable text", "images": [
         {"url": "https://shop.example.org" + path} for path in paths
     ]})
+    caption = "Набор аксессуаров ÖМЕГА для а/м серии А в транспортировочном чехле с дополнительным комплектом креплений"
+    title = caption + " XX 123 456"
+    menu = "".join(f'<a href="/section/{n}"><img src="/nav/{n}.png" alt="Раздел {n}"></a>' for n in range(10))
+    page = (f"<title>{title}</title>{menu}<h1>{caption}</h1>"
+            f'<a href="{paths[0]}"><img width="298" height="298" src="{paths[1]}" alt="{caption}"></a>'
+            '<a href="/next.jpg"><img src="/smaller.jpg" alt="Другой товар"></a>')
+    text = "# " + caption + "\nОписание и условия доставки"
+    result = json.loads(reader["response_body"](page, base, "Меню\n" * 8000 + text))
+    assert result == {"title": title, "markdown_truncated": True, "markdown": text,
+                      "images": [{"url": "https://shop.example.org" + paths[0], "alt": caption}]}
+    page = ('<title>Номер token hidden</title><img src="/logo.png"><img src="/basket.gif"><img src="/vk-2.png">'
+            '<img src="/other.jpg" width="24"><img src="/buttons/search.png"><img src="/social/a.png">'
+            '<a href="/large.jpg?signature=test"><img src="/actual.jpg" alt="secret"></a>')
+    assert json.loads(reader["response_body"](page, base, "text")) == {
+        "markdown": "text", "images": [{"url": "https://shop.example.org/actual.jpg"}],
+    }
     photo = "/public/item.JPG"
     path = "/shop/AB12345-komplekt-dlya-modeli"
     for version in ("1", "123456789012345", "1234567890123456"):

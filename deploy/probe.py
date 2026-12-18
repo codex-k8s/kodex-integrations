@@ -64,6 +64,12 @@ class Origin(BaseHTTPRequestHandler):
         elif search:
             body = json.dumps({"title": "Fixture", "description": "Synthetic text",
                                "content_urls": {"desktop": {"page": link}}}).encode()
+        elif self.path == "/product":
+            caption = "Набор оборудования ÖМЕГА для а/м в дорожном чехле с дополнительным комплектом креплений и отвёрток"
+            body = (f'<title>{caption} XX 123 456</title><nav>' + '<p>Меню</p>' * 2600 +
+                    f'</nav><h1>{caption}</h1><p>Описание товара</p>'
+                    '<a href="https://cdn.example.org/item.jpg">'
+                    f'<img src="https://cdn.example.org/small.jpg" alt="{caption}"></a>').encode()
         elif self.path == "/redirect":
             status, body = 302, b""
         else:
@@ -182,6 +188,10 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
             text = result["markdown"]
             assert all(item in text for item in ("| One | Two |", "| --- | --- |", "| A | 12 |"))
             assert all(item not in text for item in ("javascript:", "/extra", "/other", "hidden()"))
+        code, result = call("/md", query="url=https://article.test/product&f=raw")
+        assert code == 200 and result["markdown_truncated"] and result["title"].endswith("XX 123 456")
+        assert result["markdown"].startswith("# ") and "Описание товара" in result["markdown"]
+        assert result["images"] == [{"url": "https://cdn.example.org/item.jpg", "alt": result["title"][:-11]}]
         assert call("/md", query="url=https://article.test/redirect&f=raw")[0] == 502
-        assert seen == ["/fixture?a=1&b=x%2By", "/fixture", "/redirect"]
+        assert seen == ["/fixture?a=1&b=x%2By", "/fixture", "/product", "/redirect"]
     proxy.shutdown()

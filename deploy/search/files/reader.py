@@ -16,6 +16,10 @@ MAX_IMAGES = 6
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 OPAQUE = re.compile(r"[a-zA-Z0-9_-]{24,}|[0-9]{10,}")
 IMAGE_FILE = re.compile(r"\.(?:jpe?g|png|webp|avif|gif)$", re.I)
+DECORATION = re.compile(
+    r"(?:^|[._/-])(?:logo|icons?|favicon|sprite|social|share|basket|cart|rub|search|button|btn|spinner|"
+    r"placeholder|pixel|facebook|instagram|twitter|telegram|whatsapp|viber|youtube|vk|tg|yt)(?:[._/-]|$)", re.I,
+)
 UUID4 = re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", re.I)
 BITRIX = re.compile(
     r"/upload/(?:iblock/[a-z0-9]{3}|resize_cache/iblock/[a-z0-9]{3}/[1-9][0-9]{0,4}_[1-9][0-9]{0,4}_[012])/"
@@ -67,7 +71,7 @@ def public_url(base, raw, *, image=False):
     if name.startswith("."):
         return None
     if image:
-        if not IMAGE_FILE.search(parsed.path):
+        if not IMAGE_FILE.search(parsed.path) or DECORATION.search(parsed.path):
             return None
         # UUID и коды Bitrix допустимы только для имени растрового файла.
         if not UUID4.fullmatch(name.rsplit(".", 1)[0]):
@@ -80,9 +84,12 @@ def public_url(base, raw, *, image=False):
 
 def label(value):
     """Только короткая подпись товара, без разметки, ссылок и непрозрачных значений."""
-    if isinstance(value, str) and len(value) <= 96 and not PRIVATE.search(value) and not OPAQUE.search(value):
-        if re.fullmatch(r"[a-zA-Zа-яА-ЯёЁ0-9 ().,_+–—-]+", value):
-            return " ".join(value.split())
+    if isinstance(value, str) and len(value) <= 512:
+        text = " ".join(value.split())
+        if len(text) > 240 or PRIVATE.search(text) or OPAQUE.search(text) or "//" in text:
+            return ""
+        if re.fullmatch(r"[a-zA-ZÀ-ÖØ-öø-žа-яА-ЯёЁ0-9 ().,_+/№«»–—-]+", text):
+            return text
     return ""
 
 
@@ -93,7 +100,9 @@ class PageImages(HTMLParser):
         super().__init__()
         self.base = base
         self.has_base = False
-        self.href = self.title = None
+        self.in_title = False
+        self.page_title = ""
+        self.href = self.title = self.anchor = None
         self.json_ld = False
         self.groups = [{}, {}, {}, {}, {}]
 
@@ -114,12 +123,15 @@ class PageImages(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = {k: v or "" for k, v in attrs}
-        if tag == "base" and "href" in values and not self.has_base:
+        if tag == "title":
+            self.in_title = not self.page_title
+        elif tag == "base" and "href" in values and not self.has_base:
             # При неподдерживаемой базе остаются только абсолютные HTTPS-адреса.
             self.has_base = True
             self.base = public_url(self.base, values["href"]) or ""
         elif tag == "a":
-            self.href = public_url(self.base, values.get("href"))
+            self.anchor = values.get("href")
+            self.href = public_url(self.base, self.anchor)
             self.title = label(values.get("title"))
         elif tag == "script":
             self.json_ld = values.get("type", "").split(";")[0].strip().lower() == "application/ld+json"
@@ -133,6 +145,13 @@ class PageImages(HTMLParser):
             alt = label(values.get("alt"))
             if alt.lower() in ("", "продукт", "товар", "product"):
                 alt = label(values.get("title")) or self.title or alt
+            # В галерее ссылка вокруг миниатюры часто ведёт на полноразмерный оригинал.
+            if self.anchor and self.add(0, self.anchor, alt):
+                return
+            for key in ("width", "height"):
+                size = values.get(key, "")
+                if re.fullmatch(r"[0-9]{1,3}", size) and int(size) <= 48:
+                    return
             # Пара «подпись + карточка» полезнее одиночных картинок оформления.
             rank = 2 if alt and self.href else 3 if alt or self.href else 4
             for name in ("data-src", "data-original", "src"):
@@ -140,13 +159,18 @@ class PageImages(HTMLParser):
                     break
 
     def handle_endtag(self, tag):
-        if tag == "a":
-            self.href = self.title = None
+        if tag == "title":
+            self.in_title = False
+        elif tag == "a":
+            self.href = self.title = self.anchor = None
         elif tag == "script":
             self.json_ld = False
 
     def handle_data(self, data):
-        if self.json_ld and len(data) <= 65536:
+        if self.in_title and not self.json_ld:
+            # При слишком длинном заголовке отклоняем его целиком.
+            self.page_title = (self.page_title + data[:513])[:513]
+        elif self.json_ld and len(data) <= 65536:
             try:
                 self.product(json.loads(data))
             except (ValueError, RecursionError):
@@ -174,7 +198,13 @@ class PageImages(HTMLParser):
                         image = image.get("contentUrl") or image.get("url")
                     self.add(0, image, alt, href)
 
-    def links(self):
+    def links(self, title):
+        # Если длинная подпись оригинала совпадает с началом заголовка карточки,
+        # не примешиваем к нему миниатюры, оформление и соседние рекомендации.
+        matching = [item for item in self.groups[0].values()
+                    if len(item.get("alt", "")) >= 24 and title.casefold().startswith(item["alt"].casefold())]
+        if matching:
+            return matching
         unique = {}
         for group in self.groups:
             for url, item in group.items():
@@ -189,8 +219,11 @@ def response_body(page, url, markdown):
     images = PageImages(url)
     images.feed(page)
     images.close()
-    links = images.links()
+    title = label(images.page_title)
+    links = images.links(title)
     fields = {"images": links} if links else {}
+    if links and title:
+        fields["title"] = title
     # encoding/json экранирует эти символы даже при выдаче UTF-8.
     escapes = {ord(c): r"\u%04x" % ord(c) for c in "<>&\u2028\u2029"}
 
@@ -203,9 +236,12 @@ def response_body(page, url, markdown):
         return payload
     if not links:
         raise OSError
-    # Для длинной карточки оставляем начало текста и явный признак неполного ответа.
+    # Длинное меню до первого заголовка товара не должно вытеснить саму карточку.
     fields["markdown_truncated"] = True
-    low, high = 0, min(len(markdown), MAX_RESPONSE)
+    heading = re.search(r"^# [^\s]", markdown, re.M)
+    if heading:
+        markdown = markdown[heading.start():]
+    low, high = 0, min(len(markdown), MAX_RESPONSE) + 1
     while low + 1 < high:
         middle = (low + high) // 2
         if len(encode(markdown[:middle])) <= MAX_RESPONSE:
