@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 
+from connect import ENGINES
 from prepare import DOCKER
 from smoke import APPS, PYTHON
 
@@ -96,11 +97,13 @@ def import_images(nodes, cache):
     return images
 
 
-def proxy(app, uid, clients, deny):
+def proxy(app, uid, clients, deny, engines=("bing",)):
     """У разных ролей разные контейнеры, IP и списки доменов. Публикации портов нет."""
     name = "kodex-search-" + app + "-" + uid
     source = HERE / "connect.py"
-    mode = "bing" if app == "searxng" else "reader"
+    if app not in APPS or not engines or any(name not in ENGINES for name in engines):
+        raise ValueError("Invalid application or search engines")
+    mode = ",".join(engines) if app == "searxng" else "reader"
     command([*DOCKER, "run", "--pull=never", "-d", "--name", name, "--label", LABEL + "=" + uid,
              "--network", CONTEXT, "--read-only", "--security-opt=no-new-privileges", "--cap-drop=ALL",
              "--log-driver=none", "--user", "10001:10001", "--memory=96m", "--pids-limit=32",

@@ -18,6 +18,8 @@ engines:
 {{- if eq . "bing" }}
     engine: kodex_bing
     market: {{ $.Values.searxng.bingMarket | quote }}
+{{- else if or (eq . "yandex") (eq . "yandex images") }}
+    base_url: https://yandex.ru
 {{- else if eq . "braveapi" }}
     engine: kodex_braveapi
     inactive: false

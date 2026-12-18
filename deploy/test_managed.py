@@ -54,6 +54,32 @@ class Managed(unittest.TestCase):
             self.assertEqual(by_kind["RoleBinding"]["subjects"],
                              [{"kind": "ServiceAccount", "name": "control-plane", "namespace": "kodex-system"}])
 
+    def test_image_search(self):
+        names = ["bing", "bing images", "yandex", "yandex images"]
+        params = {"searxng.engines": "{" + ",".join(names) + "}", "searxng.defaultLanguage": "ru-RU"}
+        docs = {d["kind"]: d for d in render(["searxng"], values=params)}
+        settings = yaml.safe_load(docs["ConfigMap"]["data"]["settings.yml"])
+        self.assertEqual(settings["use_default_settings"]["engines"]["keep_only"], names)
+        self.assertEqual([e["name"] for e in settings["engines"]], names)
+        for engine in settings["engines"]:
+            self.assertFalse(engine["disabled"])
+            self.assertFalse(engine["enable_http3"])
+            if engine["name"].startswith("yandex"):
+                self.assertEqual(engine["base_url"], "https://yandex.ru")
+                self.assertEqual(connect.ENGINES[engine["name"]], {"yandex.ru"})
+            else:
+                self.assertEqual(connect.ENGINES[engine["name"]], {"www.bing.com"})
+        self.assertNotIn("engine", settings["engines"][1])
+
+    def test_proxy_engines(self):
+        with patch.object(local, "command", return_value="192.0.2.15") as command:
+            for engines in ([], ["reader"], ["bing,reader"], ["unknown"]):
+                with self.assertRaises(ValueError):
+                    local.proxy("searxng", "test", [], [], engines)
+            command.assert_not_called()
+            local.proxy("searxng", "test", ["192.0.2.10"], [], ["bing images", "yandex"])
+            self.assertEqual(command.call_args_list[0].args[0][-1], "bing images,yandex")
+
     def test_sources(self):
         params = {"searxng.engines": "{bing,braveapi}", "searxng.braveSecret": "provider",
                   "searxng.bingMarket": "en-GB", "searxng.defaultLanguage": "ru-RU"}

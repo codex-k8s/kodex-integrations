@@ -17,7 +17,7 @@
         "image": {"type": "string"},
         "edgeSecret": {"type": "string"},
         "serverSecret": {"type": "string"},
-        "engines": {"type": "array", "items": {"enum": ["bing", "duckduckgo", "braveapi"]}, "uniqueItems": true, "minItems": 1},
+        "engines": {"type": "array", "items": {"enum": ["bing", "bing images", "yandex", "yandex images", "duckduckgo", "braveapi"]}, "uniqueItems": true, "minItems": 1},
         "defaultLanguage": {"enum": ["auto", "all", "ru", "ru-RU", "en", "en-US", "en-GB"]},
         "bingMarket": {"enum": ["", "ru-RU", "en-GB", "en-US", "de-DE"]},
         "braveSecret": {"type": "string"},

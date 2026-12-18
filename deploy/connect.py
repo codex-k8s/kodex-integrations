@@ -15,6 +15,9 @@ SPECIAL = tuple(map(ipaddress.ip_network, (
 PUBLIC_V6 = ipaddress.ip_network("2000::/3")
 ENGINES = {
     "bing": {"www.bing.com"},
+    "bing images": {"www.bing.com"},
+    "yandex": {"yandex.ru"},
+    "yandex images": {"yandex.ru"},
     "duckduckgo": {"duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"},
     "wikipedia": {"ru.wikipedia.org", "en.wikipedia.org"},
     "braveapi": {"api.search.brave.com"},
