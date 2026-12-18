@@ -19,10 +19,28 @@ import yaml
 import connect
 import local
 from search.files.provider import materialize
+from search.files.kodex_api import project
 from test import APPS, SCHEMA, SCHEMA_NAMES, render
 
 
 class Managed(unittest.TestCase):
+    def test_image_budget(self):
+        source = {"query": "тест", "unresponsive_engines": [["bing", "CAPTCHA"]],
+                  "results": [{"url": "https://example.org/" + "x" * 17000}]}
+        for i in range(35):
+            source["results"].append({"url": f"https://example.org/{i}?a=1&b=2", "title": "Снимок <&>" * 25,
+                                      "img_src": f"https://example.org/{i}.jpg", "thumbnail": "x" * 4096})
+        body = project(source, {"bing images": ["images"]})
+        self.assertLessEqual(len(body), 16384)
+        data = json.loads(body)
+        self.assertEqual(data["unresponsive_engines"], source["unresponsive_engines"])
+        self.assertEqual(data["page_results"], 36)
+        self.assertGreater(data["omitted_results"], 1)
+        self.assertEqual(len(data["results"]) + data["omitted_results"], 36)
+        self.assertEqual(data["results"][0]["url"], source["results"][1]["url"])
+        self.assertEqual(data["results"][0]["img_src"], "https://example.org/0.jpg")
+        self.assertNotIn("thumbnail", data["results"][0])
+
     def test_servers(self):
         for names in (APPS, APPS[:1], APPS[1:]):
             params = {"managed": "true", "gatewayNamespace": "kodex-system", "searxng.engines": "{bing}",

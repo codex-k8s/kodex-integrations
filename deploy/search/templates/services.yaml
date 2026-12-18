@@ -31,6 +31,7 @@
 {{- $provider := and $search (has "braveapi" $v.searxng.engines) }}
 {{- $bootstrap := ternary ($.Files.Get "files/provider.py") "" $provider }}
 {{- $modules := dict }}
+{{- $api := ternary ($.Files.Get "files/kodex_api.py") "" $search }}
 {{- if $search }}
 {{- range $engine := list "bing" "braveapi" }}
 {{- if has $engine $v.searxng.engines }}
@@ -80,6 +81,10 @@ metadata:
   namespace: {{ $.Release.Namespace }}
   name: {{ $name }}
 data:
+{{- if $search }}
+  kodex_api.py: |
+{{ $api | indent 4 }}
+{{- end }}
 {{- range $module, $body := $modules }}
   {{ $module }}: |
 {{ $body | indent 4 }}
@@ -124,7 +129,7 @@ spec:
         integrations.kodex.io/managed: search
 {{- end }}
       annotations:
-        config-revision: {{ print $edge $source $bootstrap ($modules | toJson) | sha256sum | quote }}
+        config-revision: {{ print $edge $source $bootstrap $api ($modules | toJson) | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -192,6 +197,7 @@ spec:
             - name: SEARXNG_SECRET
               valueFrom:
                 secretKeyRef: {name: {{ $app.serverSecret | quote }}, key: secret-key}
+          command: ["/usr/local/searxng/.venv/bin/granian", "--interface", "wsgi", "--factory", "searx.kodex_api:create_app"]
 {{- else }}
             - {name: PROXY_IPV4, value: {{ $proxy | quote }}}
           command: ["gunicorn", "--chdir", "/etc/reader", "--bind", "127.0.0.1:11235", "--timeout", "20", "--log-level", "warning", "reader:application"]
@@ -201,6 +207,7 @@ spec:
 {{- if $search }}
             - {name: {{ ternary "settings" "config" $provider }}, mountPath: /etc/searxng, readOnly: true}
             - {name: cache, mountPath: /var/cache/searxng}
+            - {name: config, subPath: kodex_api.py, mountPath: /usr/local/searxng/searx/kodex_api.py, readOnly: true}
 {{- range $module, $_ := $modules }}
             - {name: config, subPath: {{ $module }}, mountPath: /usr/local/searxng/searx/engines/{{ $module }}, readOnly: true}
 {{- end }}
