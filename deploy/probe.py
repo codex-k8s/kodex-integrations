@@ -68,6 +68,12 @@ class Origin(BaseHTTPRequestHandler):
             status, body = 302, b""
         else:
             body = (b'<meta http-equiv="refresh" content="0;url=/extra"><article><h1>Fixture</h1>'
+                    b'<meta property="og:image" content="https://cdn.example.org/front.webp?v=123456789012345">'
+                    b'<script type="application/ld+json">{"@type":"Product","sku":"A-1",'
+                    b'"image":"https://cdn.example.org/item.jpg"}</script>'
+                    b'<a href="https://shop.example.org/komplekt-dlya-modeli-b-2">'
+                    b'<img src="//cdn.example.org/files/f0837779-b5ef-4c48-bfaa-1bc43f9d2281.jpg" alt="B-2"></a>'
+                    b'<img src="https://cdn.example.org/rejected.jpg?sig=excluded">'
                     b'<script src="/other">hidden()</script><img src="/extra"><iframe src="/extra"></iframe>'
                     b'<a href="javascript:alert(1)">Text</a><p>Synthetic text</p><table>'
                     b'<tr><th>One</th><th>Two</th></tr><tr><td>A</td><td>12</td></tr></table></article>')
@@ -98,6 +104,8 @@ def call(key, auth=AUTH, body=None, query=None):
         response = connection.getresponse()
         data = response.read(operation["limit"] + 1)
         assert len(data) <= operation["limit"]
+        if not search:
+            assert len(data) <= 16 * 1024
         return response.status, json.loads(data) if response.status == 200 else {}
     finally:
         connection.close()
@@ -164,6 +172,13 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
             assert call(operation, None)[0] == 403
             code, result = call(operation)
             assert code == 200 and "# Fixture" in result["markdown"] and "Synthetic text" in result["markdown"]
+            assert result["images"] == [
+                {"url": "https://cdn.example.org/item.jpg", "alt": "A-1"},
+                {"url": "https://cdn.example.org/front.webp"},
+                {"url": "https://cdn.example.org/files/f0837779-b5ef-4c48-bfaa-1bc43f9d2281.jpg",
+                 "alt": "B-2", "href": "https://shop.example.org/komplekt-dlya-modeli-b-2"},
+            ]
+            assert "rejected" not in json.dumps(result) and "excluded" not in json.dumps(result)
             text = result["markdown"]
             assert all(item in text for item in ("| One | Two |", "| --- | --- |", "| A | 12 |"))
             assert all(item not in text for item in ("javascript:", "/extra", "/other", "hidden()"))

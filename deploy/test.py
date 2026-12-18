@@ -137,8 +137,96 @@ def verify_reader(source):
         assert https.call_args.args == ("192.0.2.10", 3128)
         assert https.call_args.kwargs["context"].verify_mode == ssl.CERT_REQUIRED
         connection.set_tunnel.assert_called_with("example.org", 443)
+        verify_images(reader, connection, response, request)
+        response.read.return_value = b"<article>Readable text</article>"
         generator.generate_markdown.return_value.raw_markdown = "x" * 32769
         assert request("https://example.org/")[0].startswith("502")
+
+
+def verify_images(reader, connection, response, request):
+    """Карточки, порядок и границы проверяются на локальных HTML без загрузок изображений."""
+    base = "https://shop.example.org/products/list?category=parts"
+    response.read.return_value = """
+        <img src="/logo.gif"><img width="1" src="/pixel.gif">
+        <meta property="og:image" content="//cdn.example.org/item.webp">
+        <meta name="twitter:image" content="/cover.jpeg">
+        <script type="application/ld+json">broken</script>
+        <script type="application/ld+json">{"@graph":[{"@type":"Organization","image":"/wrong.jpg"},
+          {"@type":["Product"],"sku":"П-12","url":"/p/a","image":[{"contentUrl":"/a.avif"},
+          {"url":"https://cdn.example.org/item.webp"}]}]}</script>
+        <a href="/p/b"><img alt="П-13" data-src="b.png" src="placeholder.jpg"></a>
+        <a href="/p/c" title="П-14"><img alt="Продукт" src="../c.jpg"></a>
+        <img src="/other.jpg">
+    """.encode()
+    calls = connection.request.call_count
+    assert request(base) == ("200 OK", {"markdown": "Readable text", "images": [
+        {"url": "https://shop.example.org/a.avif", "alt": "П-12", "href": "https://shop.example.org/p/a"},
+        {"url": "https://cdn.example.org/item.webp", "alt": "П-12", "href": "https://shop.example.org/p/a"},
+        {"url": "https://shop.example.org/cover.jpeg"},
+        {"url": "https://shop.example.org/products/b.png", "alt": "П-13", "href": "https://shop.example.org/p/b"},
+        {"url": "https://shop.example.org/c.jpg", "alt": "П-14", "href": "https://shop.example.org/p/c"},
+        {"url": "https://shop.example.org/logo.gif"},
+    ]})
+    assert connection.request.call_count == calls + 1
+    file = "f0837779-b5ef-4c48-bfaa-123456789012"
+    card = "/catalog/komplekt-dlya-ustanovki-model-abc-321/"
+    response.read.return_value = f'<a href="{card}"><img src="/files/{file}.jpg" alt="Продукт"></a>'.encode()
+    assert request(base) == ("200 OK", {"markdown": "Readable text", "images": [
+        {"url": f"https://shop.example.org/files/{file}.jpg", "alt": "Продукт",
+         "href": "https://shop.example.org" + card},
+    ]})
+    for target in (f"/p/{file}", "/item/short-name-with-token-abc", "/p/auth/readable-catalog-model-long",
+                   "/p/ab04-ab04-ab04-ab04-ab04-ab04", card + "?id=42"):
+        assert not reader["public_url"](base, target)
+    bitrix = "ab9k1tyutr4er65h123q123u7juj423h"
+    paths = [f"/upload/iblock/692/{bitrix}.jpg", f"/upload/resize_cache/iblock/692/298_298_1/{bitrix}.jpg"]
+    response.read.return_value = "".join(f'<img src="{path}">' for path in paths).encode()
+    assert request(base) == ("200 OK", {"markdown": "Readable text", "images": [
+        {"url": "https://shop.example.org" + path} for path in paths
+    ]})
+    photo = "/public/item.JPG"
+    path = "/shop/AB12345-komplekt-dlya-modeli"
+    for version in ("1", "123456789012345", "1234567890123456"):
+        response.read.return_value = f'<a href="{path}"><img src="{photo}?v={version}"></a>'.encode()
+        assert request(base) == ("200 OK", {"markdown": "Readable text", "images": [
+            {"url": "https://shop.example.org" + photo, "href": "https://shop.example.org" + path},
+        ]})
+    assert not reader["public_url"](base, path + "?v=1")
+    rejected = (
+        photo + "?v=", photo + "?v=12345678901234567", photo + "?v=1&amp;sig=hidden",
+        photo + "?v=1&amp;v=2", photo + "?v=1#hidden", photo + "?v=1.3", photo + "?v=１２",
+        photo + "?V=123", photo + "?v=1%26sig", photo + "?v=1?key=hidden", photo + "?id=123",
+        "https://127.0.0.1/a.png", "//169.254.169.254/a.png", "https://[::1]/a.png", "//a.cluster.local/b.png",
+        "https://localhost/a.jpg", "//a.internal/b.png", "//a.svc/b.jpg", "https://user@shop.example.org/a.jpg",
+        "https://shop.example.org:443/a.jpg", "http://example.org/a.jpg", "javascript:a.jpg", "data:image/png",
+        "/a.jpg?size=2&amp;sig=hidden", "/a.jpg#hidden", "/a%3fsig.jpg", "/token/a.jpg", "/signed/a.jpg",
+        paths[0] + "?signature=x", paths[1] + "#hidden", f"/files/{bitrix}.jpg",
+        f"/upload/iblock/692/{bitrix}a.jpg", "/upload/iblock/692/token" + "a" * 27 + ".jpg",
+        f"/token/{file}.jpg", f"/files/{file}.jpg?sig=hidden", f"/files/{file}/photo.jpg",
+        "/files/f0837779-b5ef-3c48-bfaa-1bc43f9d2281.jpg", "/s--fake--/item.jpg", "/signed-order/photo.jpg",
+        "/aaaaaaaaaaaaaaaaaaaaaaaa.jpg", "/1.svg", "/.env/a.jpg", "/a/" * 120 + "file.jpg",
+    )
+    response.read.return_value = "".join(f'<img src="{url}">' for url in rejected).encode()
+    assert request(base) == ("200 OK", {"markdown": "Readable text"})
+    page = '<base href="https://cdn.example.org/"><a href="/b?token=hidden"><img src="a.jpg" alt="Секрет"></a>'
+    encode = reader["response_body"]
+    boundary = 16 * 1024
+    size = boundary - len(encode(page, base, ""))
+    assert len(encode(page, base, "x" * size)) == boundary
+    assert b"markdown_truncated" not in encode(page, base, "x" * size)
+    catalog = """<script type="application/ld+json">
+      {"@type":"ItemList", "itemListElement":[{"item":{"@type":"Product","name":"Модель 123",
+      "image":"https://shop.example.org/p.jpg","url":"/p?id=123"}}]}</script>"""
+    assert json.loads(encode(catalog, base, "Текст"))["images"] == [
+        {"url": "https://shop.example.org/p.jpg", "alt": "Модель 123"},
+    ]
+    assert "images" not in json.loads(encode('<base href="http://example.org/"><img src="photo.jpg">', base, "x"))
+    for text in ("x" * (size + 1), "ё😀" * 9000, "<>&" * 4000, "A\u2028\u2029" * 3000):
+        payload = encode(page, base, text)
+        assert len(payload) <= boundary and b"<" not in payload and b"&" not in payload
+        result = json.loads(payload)
+        assert result["images"] == [{"url": "https://cdn.example.org/a.jpg"}]
+        assert result["markdown_truncated"] and text.startswith(result["markdown"]) and result["markdown"].strip()
 
 
 class Origin(BaseHTTPRequestHandler):
