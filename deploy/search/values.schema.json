@@ -1,0 +1,39 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gatewayNamespace", "proxyIPv4", "edgeImage", "searxng", "crawl4ai"],
+  "properties": {
+    "gatewayNamespace": {"type": "string"},
+    "managed": {"type": "boolean"},
+    "proxyIPv4": {"type": "string"},
+    "edgeImage": {"type": "string"},
+    "searxng": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "edgeSecret", "serverSecret"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "edgeSecret": {"type": "string"},
+        "serverSecret": {"type": "string"},
+        "engines": {"type": "array", "items": {"enum": ["bing", "bing images", "yandex", "yandex images", "duckduckgo", "braveapi"]}, "uniqueItems": true, "minItems": 1},
+        "defaultLanguage": {"enum": ["auto", "all", "ru", "ru-RU", "en", "en-US", "en-GB"]},
+        "bingMarket": {"enum": ["", "ru-RU", "en-GB", "en-US", "de-DE"]},
+        "braveSecret": {"type": "string"},
+        "contactURL": {"type": "string", "maxLength": 256, "pattern": "^(https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}(/[a-zA-Z0-9._~/-]*)?)?$"}
+      }
+    },
+    "crawl4ai": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "image", "edgeSecret"],
+      "properties": {
+        "proxyIPv4": {"type": "string"},
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "edgeSecret": {"type": "string"}
+      }
+    }
+  }
+}

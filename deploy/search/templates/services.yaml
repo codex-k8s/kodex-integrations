@@ -1,0 +1,243 @@
+{{- $v := .Values }}
+{{- $active := or $v.searxng.enabled $v.crawl4ai.enabled }}
+{{- $label := "^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$" }}
+{{- $image := "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$" }}
+{{- if $active }}
+{{- if ne .Release.Namespace "kodex-integrations" }}{{ fail "use the dedicated kodex-integrations namespace" }}{{ end }}
+{{- if not (regexMatch $label $v.gatewayNamespace) }}{{ fail "gatewayNamespace is required" }}{{ end }}
+{{- if not (regexMatch $image $v.edgeImage) }}{{ fail "pin the HAProxy image by digest" }}{{ end }}
+{{- if and $v.managed (ne $v.gatewayNamespace "kodex-system") }}{{ fail "managed profile requires kodex-system" }}{{ end }}
+{{- range $proxy := list $v.proxyIPv4 (default $v.proxyIPv4 $v.crawl4ai.proxyIPv4) }}
+{{- if not (regexMatch "^[1-9][0-9]{0,2}([.](0|[1-9][0-9]{0,2})){3}$" $proxy) }}{{ fail "provide one external proxy IPv4" }}{{ end }}
+{{- range $index, $part := splitList "." $proxy }}
+{{- if or (gt (atoi $part) 255) (and (eq $index 0) (or (eq $part "127") (ge (atoi $part) 224))) }}{{ fail "invalid proxy IPv4" }}{{ end }}
+{{- end }}
+{{- if hasPrefix "169.254." $proxy }}{{ fail "link-local proxy is prohibited" }}{{ end }}
+{{- end }}
+{{- if $v.searxng.enabled }}
+{{- if and $v.searxng.bingMarket (not (has "bing" $v.searxng.engines)) }}{{ fail "bingMarket requires bing" }}{{ end }}
+{{- if has "braveapi" $v.searxng.engines }}
+{{- if or (not (regexMatch $label $v.searxng.braveSecret)) (has $v.searxng.braveSecret (list $v.searxng.serverSecret $v.searxng.edgeSecret $v.crawl4ai.edgeSecret)) }}{{ fail "provide dedicated braveSecret" }}{{ end }}
+{{- else if $v.searxng.braveSecret }}{{ fail "unexpected braveSecret" }}{{ end }}
+{{- end }}
+{{- if and $v.searxng.enabled (or (eq $v.searxng.serverSecret $v.searxng.edgeSecret) (and $v.crawl4ai.enabled (eq $v.searxng.serverSecret $v.crawl4ai.edgeSecret))) }}{{ fail "use a dedicated server secret" }}{{ end }}
+{{- if and $v.searxng.enabled $v.crawl4ai.enabled (eq $v.searxng.edgeSecret $v.crawl4ai.edgeSecret) }}{{ fail "use dedicated edge secrets" }}{{ end }}
+{{- end }}
+{{- range $name := list "searxng" "crawl4ai" }}
+{{- $app := index $v $name }}
+{{- if $app.enabled }}
+{{- $search := eq $name "searxng" }}
+{{- $proxy := ternary $v.proxyIPv4 (default $v.proxyIPv4 $v.crawl4ai.proxyIPv4) $search }}
+{{- $provider := and $search (has "braveapi" $v.searxng.engines) }}
+{{- $bootstrap := ternary ($.Files.Get "files/provider.py") "" $provider }}
+{{- $modules := dict }}
+{{- $api := ternary ($.Files.Get "files/kodex_api.py") "" $search }}
+{{- if $search }}
+{{- range $engine := list "bing" "braveapi" }}
+{{- if has $engine $v.searxng.engines }}
+{{- $module := printf "kodex_%s.py" $engine }}
+{{- $_ := set $modules $module ($.Files.Get (printf "files/%s" $module)) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $replicas := 1 }}
+{{- if $v.managed }}
+{{- $replicas = 0 }}
+{{- with lookup "apps/v1" "Deployment" $.Release.Namespace $name }}
+{{- if or (ne (index .metadata.labels "integrations.kodex.io/managed") "search") (gt (int .spec.replicas) 1) }}{{ fail "invalid existing managed Deployment" }}{{ end }}
+{{- $replicas = int .spec.replicas }}
+{{- end }}
+{{- end }}
+{{- if not (regexMatch $image $app.image) }}{{ fail "pin each application image by digest" }}{{ end }}
+{{- if not (regexMatch $label $app.edgeSecret) }}{{ fail "provide a dedicated edgeSecret" }}{{ end }}
+{{- if and $search (not (regexMatch $label $app.serverSecret)) }}{{ fail "provide serverSecret for SearXNG" }}{{ end }}
+{{- $edge := tpl ($.Files.Get "files/edge.cfg") (dict "name" $name "port" (ternary 8080 11235 $search) "health" (ternary "/healthz" "/health" $search) "Template" $.Template) }}
+{{- $source := ternary (tpl ($.Files.Get "files/settings.yml") $) ($.Files.Get "files/reader.py") $search }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: {{ $v.gatewayNamespace | quote }}}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: integration-gateway, app.kubernetes.io/component: integration-worker}
+      ports: [{protocol: TCP, port: 8443}]
+  egress:
+    - to:
+        - ipBlock: {cidr: "{{ $proxy }}/32"}
+      ports: [{protocol: TCP, port: 3128}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+data:
+{{- if $search }}
+  kodex_api.py: |
+{{ $api | indent 4 }}
+{{- end }}
+{{- range $module, $body := $modules }}
+  {{ $module }}: |
+{{ $body | indent 4 }}
+{{- end }}
+  edge.cfg: |
+{{ $edge | indent 4 }}
+{{- if $provider }}
+  provider.py: |
+{{ $bootstrap | indent 4 }}
+{{- end }}
+  {{ ternary "settings.yml" "reader.py" $search }}: |
+{{ $source | indent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/name: {{ $name }}}
+  ports: [{name: https, protocol: TCP, port: 443, targetPort: 8443}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+{{- if $v.managed }}
+  labels: {app.kubernetes.io/managed-by: Helm, integrations.kodex.io/managed: search}
+{{- end }}
+spec:
+  replicas: {{ $replicas }}
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: {{ $name }}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+{{- if $v.managed }}
+        integrations.kodex.io/managed: search
+{{- end }}
+      annotations:
+        config-revision: {{ print $edge $source $bootstrap $api ($modules | toJson) | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        seccompProfile: {type: RuntimeDefault}
+        fsGroup: 10001
+        runAsNonRoot: true
+{{- if $provider }}
+      initContainers:
+        - name: provider-settings
+          image: {{ $app.image | quote }}
+          command: ["/usr/local/searxng/.venv/bin/python", "-B", "/etc/api/provider.py"]
+          securityContext:
+            runAsUser: 977
+            runAsGroup: 977
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - {name: config, mountPath: /etc/api, readOnly: true}
+            - {name: provider, mountPath: /run/provider, readOnly: true}
+            - {name: settings, mountPath: /etc/searxng}
+{{- end }}
+      containers:
+        - name: edge
+          image: {{ $v.edgeImage | quote }}
+          command: ["haproxy", "-db", "-f", "/etc/api/edge.cfg"]
+          ports: [{name: https, containerPort: 8443}]
+          securityContext:
+            runAsUser: 10001
+            runAsGroup: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi, ephemeral-storage: 8Mi}
+            limits: {cpu: 250m, memory: 128Mi, ephemeral-storage: 32Mi}
+          readinessProbe:
+            httpGet: {path: /ready, port: 8081}
+            periodSeconds: 5
+            timeoutSeconds: 2
+          volumeMounts:
+            - {name: config, mountPath: /etc/api, readOnly: true}
+            - {name: edge, mountPath: /run/edge, readOnly: true}
+        - name: {{ $name }}
+          image: {{ $app.image | quote }}
+          securityContext:
+            runAsUser: {{ ternary 977 10002 $search }}
+            runAsGroup: {{ ternary 977 10002 $search }}
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: "1", memory: 1Gi, ephemeral-storage: 512Mi}
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+{{- if $search }}
+            - {name: GRANIAN_HOST, value: "127.0.0.1"}
+            - {name: GRANIAN_PORT, value: "8080"}
+            - name: SEARXNG_SECRET
+              valueFrom:
+                secretKeyRef: {name: {{ $app.serverSecret | quote }}, key: secret-key}
+          command: ["/usr/local/searxng/.venv/bin/granian", "--interface", "wsgi", "--factory", "searx.kodex_api:create_app"]
+{{- else }}
+            - {name: PROXY_IPV4, value: {{ $proxy | quote }}}
+          command: ["gunicorn", "--chdir", "/etc/reader", "--bind", "127.0.0.1:11235", "--timeout", "20", "--log-level", "warning", "reader:application"]
+{{- end }}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+{{- if $search }}
+            - {name: {{ ternary "settings" "config" $provider }}, mountPath: /etc/searxng, readOnly: true}
+            - {name: cache, mountPath: /var/cache/searxng}
+            - {name: config, subPath: kodex_api.py, mountPath: /usr/local/searxng/searx/kodex_api.py, readOnly: true}
+{{- range $module, $_ := $modules }}
+            - {name: config, subPath: {{ $module }}, mountPath: /usr/local/searxng/searx/engines/{{ $module }}, readOnly: true}
+{{- end }}
+{{- else }}
+            - {name: config, mountPath: /etc/reader, readOnly: true}
+{{- end }}
+      volumes:
+{{- if $provider }}
+        - name: provider
+          secret:
+            secretName: {{ $app.braveSecret | quote }}
+            defaultMode: 288
+            items: [{key: api-key, path: api-key}]
+        - name: settings
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+{{- end }}
+        - name: edge
+          secret:
+            secretName: {{ $app.edgeSecret | quote }}
+            defaultMode: 288
+            items:
+              - {key: tls.pem, path: tls.pem}
+              - {key: authorization.sha256, path: authorization.sha256}
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: tmp
+          emptyDir: {sizeLimit: 128Mi}
+{{- if $search }}
+        - name: cache
+          emptyDir: {sizeLimit: 200Mi}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,42 @@
+use_default_settings:
+  engines:
+    keep_only:
+{{- range .Values.searxng.engines }}
+      - {{ . }}
+{{- end }}
+{{- if .Values.searxng.contactURL }}
+      - wikipedia
+general:
+  contact_url: {{ .Values.searxng.contactURL | quote }}
+{{- end }}
+engines:
+{{- range .Values.searxng.engines }}
+  - name: {{ . }}
+    # Через CONNECT проходит только HTTPS по TCP.
+    enable_http3: false
+    disabled: false
+{{- if eq . "bing" }}
+    engine: kodex_bing
+    market: {{ $.Values.searxng.bingMarket | quote }}
+{{- else if or (eq . "yandex") (eq . "yandex images") }}
+    base_url: https://yandex.ru
+{{- else if eq . "braveapi" }}
+    engine: kodex_braveapi
+    inactive: false
+    shortcut: brapi
+    results_per_page: 8
+{{- end }}
+{{- end }}
+# Не загружать внешние наборы правил и не выполнять добавочные запросы плагинов.
+plugins: {}
+server:
+  method: GET
+  limiter: false
+search:
+  default_lang: {{ .Values.searxng.defaultLanguage | quote }}
+  formats: [html, json]
+outgoing:
+  request_timeout: 6
+  proxies:
+    all://:
+      - http://{{ .Values.proxyIPv4 }}:3128
