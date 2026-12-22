@@ -366,6 +366,11 @@ def verify_parameters():
         {"searxng.contactURL": "https://example.org/?private"},
         {"proxyIPv4": "169.254.169.254"}, {"proxyIPv4": "0.0.0.0/0"}, {"proxyIPv4": "127.0.0.1"},
         {"edgeImage": "test.invalid/edge:latest"}, {"searxng.image": ""}, {"crawl4ai.edgeSecret": "searxng-test"},
+        {"crawl4ai.authorizationSecret": "test-server"},
+        {"crawl4ai.authorizationSecret": "searxng-test"},
+        {"searxng.authorizationSecret": "invalid/name"},
+        {"searxng.authorizationSecret": ""},
+        {"searxng.authorizationSecret": "same", "crawl4ai.authorizationSecret": "same"},
         {"gatewayNamespace": ""}, {"searxng.serverSecret": ""},
         {"searxng.serverSecret":"searxng-test"}, {"searxng.enabled":"false-string"}, {"crawl4ai.token": "invalid"},
     ):
@@ -386,5 +391,21 @@ if __name__ == "__main__":
     subprocess.run(["helm", "lint", "--strict", CHART], check=True)
     for names in ((), APPS[:1], APPS[1:], APPS):
         verify(render(names), names, definitions)
+    for name in APPS:
+        manifests = render(APPS, values={name + ".authorizationSecret": name + "-auth"})
+        verify(manifests, APPS, definitions)
+        for doc in manifests:
+            if doc["kind"] != "Deployment":
+                continue
+            spec = doc["spec"]["template"]["spec"]
+            edge, = [v for v in spec["volumes"] if v["name"] == "edge"]
+            if doc["metadata"]["name"] != name:
+                assert "projected" not in edge and "secret" in edge
+                continue
+            assert edge == {"name": "edge", "projected": {"defaultMode": 288, "sources": [
+                {"secret": {"name": name + "-test", "items": [{"key": "tls.pem", "path": "tls.pem"}]}},
+                {"secret": {"name": name + "-auth", "items": [
+                    {"key": "authorization.sha256", "path": "authorization.sha256"}]}},
+            ]}}
     verify_parameters()
     print("Synthetic checks passed")

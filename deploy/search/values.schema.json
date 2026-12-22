@@ -15,6 +15,7 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"type": "string"},
+        "authorizationSecret": {"type": "string", "minLength": 1},
         "edgeSecret": {"type": "string"},
         "serverSecret": {"type": "string"},
         "engines": {"type": "array", "items": {"enum": ["bing", "bing images", "yandex", "yandex images", "duckduckgo", "braveapi"]}, "uniqueItems": true, "minItems": 1},
@@ -32,6 +33,7 @@
         "proxyIPv4": {"type": "string"},
         "enabled": {"type": "boolean"},
         "image": {"type": "string"},
+        "authorizationSecret": {"type": "string", "minLength": 1},
         "edgeSecret": {"type": "string"}
       }
     }

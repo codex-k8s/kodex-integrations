@@ -54,7 +54,14 @@ Role и RoleBinding для управления из Kodex. Нужны `gatewayN
 
 Скопируйте `deploy/search/values.yaml` в приватный каталог вне Git. Укажите
 `gatewayNamespace`, `proxyIPv4`, `edgeImage`. Для каждой выбранной службы
-задайте `enabled: true`, `image`, `edgeSecret`. Для SearXNG также задайте
+задайте `enabled: true`, `image`, `edgeSecret`. Для независимой смены токена можно задать имя
+отдельного Secret в `searxng.authorizationSecret` или `crawl4ai.authorizationSecret`.
+В этом случае HAProxy читает из `edgeSecret` только `tls.pem`, а из отдельного
+Secret только `authorization.sha256`. Задавайте новое уникальное имя для
+каждой ротации. При отсутствии указанного Secret или требуемого ключа Pod не
+запустится. Если параметр не задан, оба файла берутся из `edgeSecret`.
+
+Для SearXNG также задайте
 `serverSecret`. Полные ссылки на одобренные образы должны завершаться
 `@sha256:` и 64 строчными шестнадцатеричными символами. Получайте дайджест
 из проверенного реестра отдельно для каждой поставки. Chart проверяет
