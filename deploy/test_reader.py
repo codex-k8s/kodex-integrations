@@ -131,6 +131,38 @@ class ReaderTests(unittest.TestCase):
             "archive/lazy.jpg", "archive/original.jpg", "archive/gallery.jpg", "archive/standalone.jpg", "archive/detail.jpg")})
         self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_base_origin_and_empty_base(self):
+        source = "https://shop.example.org/section/index"
+        origin = "https://cdn.example.org"
+        page = '<a href="next"></a>' + "".join(f'<img src="photo{i}.jpg">' for i in range(51))
+        for href in (origin + "/", origin, "//cdn.example.org", ""):
+            with self.subTest(href=href):
+                base = origin if href else "https://shop.example.org/section"
+                html = f'<base href="{href}"><base href="https://other.example.org/">' + page
+                code, result = self.request(self.reply(html), url=source)
+                self.assertEqual(code, "200")
+                self.assertEqual(result["links"], [base + "/next"])
+                self.assertEqual(result["images"], [{"url": f"{base}/photo{i}.jpg"} for i in range(50)])
+                self.assertTrue(result["images_truncated"])
+        for href in ("http://cdn.example.org", "https://127.0.0.1", "//[::1]", "//intranet.svc", "///cdn.example.org",
+                     "https://user@cdn.example.org", "//cdn.example.org:8443", origin + "?v=1", origin + "#part"):
+            with self.subTest(rejected=href):
+                html = f'<base href="{href}">' + page + f'<img src="{origin}/absolute.jpg">'
+                code, result = self.request(self.reply(html), url=source)
+                self.assertEqual(code, "200")
+                self.assertEqual(result, {"markdown": "Текст", "images": [{"url": origin + "/absolute.jpg"}]})
+
+    def test_links_without_text_or_images(self):
+        self.generator.generate_markdown.return_value.raw_markdown = ""
+        invalid = '<a href="/news?token=excluded"></a><a href="http://example.org/"></a>'
+        self.rejected("EMPTY", self.reply(invalid))
+        page = invalid + '<a href="/news"><img width="24" src="/icon.jpg"></a>' * 60
+        self.assertEqual(self.request(self.reply(page)), ("200", {
+            "markdown": "", "links": ["https://shop.example.org/news"]}))
+        links = [f"https://shop.example.org/article/{i}" for i in range(51)]
+        code, result = self.request(self.reply("".join(f'<a href="{link}"></a>' for link in links)))
+        self.assertEqual((code, result), ("200", {"markdown": "", "links": links[:50], "metadata_truncated": True}))
+
     def test_filter_before_quota_and_keep_large_urls(self):
         self.generator.generate_markdown.return_value.raw_markdown = "<&>" * 10000
         for count in (49, 50, 51):

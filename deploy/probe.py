@@ -84,11 +84,14 @@ class Origin(BaseHTTPRequestHandler):
                     f'</nav><h1>{caption}</h1><p>Описание товара</p>'
                     '<a href="https://cdn.example.org/item.jpg">'
                     f'<img src="https://cdn.example.org/small.jpg" alt="{caption}"></a>').encode()
+        elif self.path == "/navigation":
+            body = (b'<base href="//news.example.org"><a href="article"><img width="24" src="/icon.jpg"></a>'
+                    b'<a href="/article"></a><a href="/skip?key=excluded"></a>')
         elif self.path.startswith("/boundary/"):
             size, count = map(int, self.path.split("/")[-2:])
-            content = (b"<article>Fixture<img src='/placeholder.jpg'>" +
+            content = (b"<base href='https://cdn.example.org'><article>Fixture<img src='/placeholder.jpg'>" +
                        b'<img src="https://cdn.example.org/item0.jpg">' * 70 +
-                       b"".join(f'<img src="https://cdn.example.org/item{i}.jpg">'.encode() for i in range(count)) +
+                       b"".join(f'<img src="item{i}.jpg">'.encode() for i in range(count)) +
                        b"</article>")
             # На самой границе полный текст вытесняет изображения за пределы выданного фрагмента Markdown.
             start, end = (b"<article>Fixture ", b"</article>") if count == 50 else (b"<!--", b"-->")
@@ -229,6 +232,9 @@ with (ThreadingHTTPServer if fallback else HTTPServer)(("127.0.0.1", 443), Origi
         assert seen == ["/fixture?a=1&b=x%2By", "/fixture", "/product", "/redirect"]
         assert call("/md", query="url=https://article.test/redirect&f=raw&follow=safe")[0] == 200
         assert seen[-2:] == ["/redirect", "/extra"]
+        code, result = call("/md", query="url=https://article.test/navigation&f=raw")
+        assert code == 200 and result["links"] == ["https://news.example.org/article"]
+        assert not result["markdown"].strip() and "images" not in result and seen[-1] == "/navigation"
         limit = 10 * 1024 * 1024
         for size, count in ((limit - 1, 49), (limit, 50), (limit, 51), (limit + 1, 51)):
             code, result = call("/md", query=f"url=https://article.test/boundary/{size}/{count}&f=raw")

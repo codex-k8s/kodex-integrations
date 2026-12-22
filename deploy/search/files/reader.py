@@ -16,6 +16,7 @@ from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
 MAX_RESPONSE = 16 * 1024
 MAX_IMAGES = 50
+MAX_PUBLIC_URL = 320
 MAX_HTML = 10 * 1024 * 1024
 MAX_COMPRESSED = MAX_HTML + 65536
 MAX_READ_RESPONSE = 20 * 1024
@@ -52,7 +53,7 @@ def product_slug(segment):
 
 def public_url(base, raw, *, image=False):
     """Только HTTPS без параметров и фрагмента. Не обрезаем подпись и не загружаем ресурс."""
-    if not isinstance(raw, str) or not 1 <= len(raw) <= 320 or raw.startswith("///"):
+    if not isinstance(raw, str) or not 1 <= len(raw) <= MAX_PUBLIC_URL or raw.startswith("///"):
         return None
     if image and "?" in raw:
         # Единственное исключение — цифровая версия файла. Любой другой запрос отклоняем целиком.
@@ -63,7 +64,7 @@ def public_url(base, raw, *, image=False):
         return None
     # urljoin может заменить узел. Проверяем уже разрешённый адрес, включая унаследованный путь.
     url = urljoin(base, raw)
-    if len(url) > 320 or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9._/-]*", url):
+    if len(url) > MAX_PUBLIC_URL or not re.fullmatch(r"https://[a-zA-Z0-9.-]+/[a-zA-Z0-9._/-]*", url):
         return None
     parsed = urlsplit(url)
     host = parsed.hostname
@@ -159,9 +160,15 @@ class PageImages(HTMLParser):
         if tag == "title":
             self.in_title = not self.page_title
         elif tag == "base" and "href" in values and not self.has_base:
-            # При неподдерживаемой базе остаются только абсолютные HTTPS-адреса.
             self.has_base = True
-            self.base = public_url(self.base, values["href"]) or ""
+            href = values["href"]
+            if not href:
+                # Для пустого первого href сохраняется конечный адрес документа.
+                return
+            if len(href) < MAX_PUBLIC_URL and re.fullmatch(r"(?:https:)?//[a-zA-Z0-9.-]+", href):
+                href += "/"
+            # При неподдерживаемой базе остаются только абсолютные HTTPS-адреса.
+            self.base = public_url(self.base, href) or ""
         elif tag == "a":
             self.anchor = values.get("href")
             self.href = public_url(self.base, self.anchor)
@@ -279,20 +286,20 @@ def response_body(page, url, markdown, *, read=False):
     images.feed(page)
     images.close()
     title = label(images.page_title)
-    links = images.links(title)
-    fields = {"images": links[:MAX_IMAGES]} if links else {}
-    if not markdown.strip() and not links:
-        raise ReadFailure("EMPTY")
+    pictures = images.links(title)
+    fields = {"images": pictures[:MAX_IMAGES]} if pictures else {}
     if images.metadata_truncated:
         fields["metadata_truncated"] = True
-    if len(links) > MAX_IMAGES:
+    if len(pictures) > MAX_IMAGES:
         fields["images_truncated"] = True
-    if links and title:
+    if pictures and title:
         fields["title"] = title
     if read and images.links_found:
         fields["links"] = list(images.links_found)[:MAX_IMAGES]
         if len(images.links_found) > MAX_IMAGES:
             fields["metadata_truncated"] = True
+    if not markdown.strip() and not pictures and not fields.get("links"):
+        raise ReadFailure("EMPTY")
     # encoding/json экранирует эти символы даже при выдаче UTF-8.
     escapes = {ord(c): r"\u%04x" % ord(c) for c in "<>&\u2028\u2029"}
 
@@ -305,7 +312,7 @@ def response_body(page, url, markdown, *, read=False):
     if len(encode("")) > limit - 512:
         fields["metadata_truncated"] = True
         fields.pop("links", None)
-        if len(encode("")) > limit - 512 and links:
+        if len(encode("")) > limit - 512 and pictures:
             fields["images"] = [{"url": item["url"]} for item in fields["images"]]
         while len(encode("")) > limit - 512 and fields.get("images"):
             # Только для прежнего POST с меньшим лимитом.
