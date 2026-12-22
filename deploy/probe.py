@@ -90,7 +90,10 @@ class Origin(BaseHTTPRequestHandler):
                        b'<img src="https://cdn.example.org/item0.jpg">' * 70 +
                        b"".join(f'<img src="https://cdn.example.org/item{i}.jpg">'.encode() for i in range(count)) +
                        b"</article>")
-            body = b"<!--" + b"x" * (size - len(content) - 7) + b"-->" + content
+            # На самой границе полный текст вытесняет изображения за пределы выданного фрагмента Markdown.
+            start, end = (b"<article>Fixture ", b"</article>") if count == 50 else (b"<!--", b"-->")
+            body = start + b"x" * (size - len(start + end + content)) + end + content
+            assert len(body) == size
         elif self.path == "/redirect":
             status, body = 302, b""
         else:
@@ -235,4 +238,6 @@ with (ThreadingHTTPServer if fallback else HTTPServer)(("127.0.0.1", 443), Origi
                 assert code == 200 and "Fixture" in result["markdown"]
                 assert result["images"] == [{"url": f"https://cdn.example.org/item{i}.jpg"} for i in range(min(count, 50))]
                 assert result.get("images_truncated", False) == (count > 50)
+                if count == 50:
+                    assert result["markdown_truncated"]
     proxy.shutdown()
