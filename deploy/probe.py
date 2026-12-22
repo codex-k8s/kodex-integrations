@@ -25,6 +25,13 @@ seen = []
 
 async def resolve(target, _blocked):
     # Единственная подмена в прокси. Все назначения внутри изолированного loopback.
+    if not search:
+        if target == "missing.test":
+            raise socket.gaierror
+        if target == "blocked.test":
+            raise ValueError
+        if target == "slow.test":
+            raise TimeoutError
     assert target == host
     return "127.0.0.1"
 
@@ -70,6 +77,13 @@ class Origin(BaseHTTPRequestHandler):
                     f'</nav><h1>{caption}</h1><p>Описание товара</p>'
                     '<a href="https://cdn.example.org/item.jpg">'
                     f'<img src="https://cdn.example.org/small.jpg" alt="{caption}"></a>').encode()
+        elif self.path.startswith("/boundary/"):
+            size, count = map(int, self.path.split("/")[-2:])
+            content = (b"<article>Fixture<img src='/placeholder.jpg'>" +
+                       b'<img src="https://cdn.example.org/item0.jpg">' * 70 +
+                       b"".join(f'<img src="https://cdn.example.org/item{i}.jpg">'.encode() for i in range(count)) +
+                       b"</article>")
+            body = b"<!--" + b"x" * (size - len(content) - 7) + b"-->" + content
         elif self.path == "/redirect":
             status, body = 302, b""
         else:
@@ -89,6 +103,9 @@ class Origin(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json" if search and not bing else "text/html")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
+        if not search and len(body) > 10 * 1024 * 1024:
+            # При объявленном превышении обработчик закрывает соединение до чтения тела.
+            return
         self.wfile.write(body)
 
 
@@ -111,8 +128,8 @@ def call(key, auth=AUTH, body=None, query=None):
         data = response.read(operation["limit"] + 1)
         assert len(data) <= operation["limit"]
         if not search:
-            assert len(data) <= 16 * 1024
-        return response.status, json.loads(data) if response.status == 200 else {}
+            assert len(data) <= (20 if key == "/md" else 16) * 1024
+        return response.status, json.loads(data) if response.status in (200, 422) else {}
     finally:
         connection.close()
 
@@ -170,9 +187,12 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
     else:
         assert info["status"] == "ok"
         assert call("POST /md", body={"url": "https://127.0.0.1/", "f": "raw"})[0] == 400
-        for query in ("url=https://127.0.0.1/&f=raw", "url=https://article.test/&f=raw&f=raw",
+        assert call("/md", query="url=https://127.0.0.1/&f=raw") == (422, {"error": "CRAWL_POLICY"})
+        for query in ("url=https://article.test/&f=raw&f=raw",
                       "url=https://article.test/&f=other", "url=https://article.test/%zz&f=raw"):
             assert call("/md", query=query)[0] == 400
+        for target, reason in (("missing", "DNS"), ("blocked", "POLICY"), ("slow", "TIMEOUT")):
+            assert call("/md", query=f"url=https://{target}.test/&f=raw") == (422, {"error": "CRAWL_" + reason})
         assert not seen
         for operation in ("/md", "POST /md"):
             assert call(operation, None)[0] == 403
@@ -192,6 +212,17 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
         assert code == 200 and result["markdown_truncated"] and result["title"].endswith("XX 123 456")
         assert result["markdown"].startswith("# ") and "Описание товара" in result["markdown"]
         assert result["images"] == [{"url": "https://cdn.example.org/item.jpg", "alt": result["title"][:-11]}]
-        assert call("/md", query="url=https://article.test/redirect&f=raw")[0] == 502
+        assert call("/md", query="url=https://article.test/redirect&f=raw") == (422, {"error": "CRAWL_REDIRECT"})
         assert seen == ["/fixture?a=1&b=x%2By", "/fixture", "/product", "/redirect"]
+        assert call("/md", query="url=https://article.test/redirect&f=raw&follow=safe")[0] == 200
+        assert seen[-2:] == ["/redirect", "/extra"]
+        limit = 10 * 1024 * 1024
+        for size, count in ((limit - 1, 49), (limit, 50), (limit, 51), (limit + 1, 51)):
+            code, result = call("/md", query=f"url=https://article.test/boundary/{size}/{count}&f=raw")
+            if size > limit:
+                assert (code, result) == (422, {"error": "CRAWL_LIMIT"})
+            else:
+                assert code == 200 and "Fixture" in result["markdown"]
+                assert result["images"] == [{"url": f"https://cdn.example.org/item{i}.jpg"} for i in range(min(count, 50))]
+                assert result.get("images_truncated", False) == (count > 50)
     proxy.shutdown()

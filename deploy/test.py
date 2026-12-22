@@ -131,7 +131,7 @@ def verify_reader(source):
         assert connection.request.call_count == 1
         response.status = 200
         response.headers.get_content_type.return_value = "text/html"
-        response.getheader.return_value = "identity"
+        response.getheader.side_effect = lambda name, default=None: default
         response.read.return_value = b"<article>Readable text</article>"
         assert request("https://example.org/article") == ("200 OK", {"markdown": "Readable text"})
         assert https.call_args.args == ("192.0.2.10", 3128)
@@ -140,7 +140,7 @@ def verify_reader(source):
         verify_images(reader, connection, response, request)
         response.read.return_value = b"<article>Readable text</article>"
         generator.generate_markdown.return_value.raw_markdown = "x" * 32769
-        assert request("https://example.org/")[0].startswith("502")
+        assert request("https://example.org/")[1]["markdown_truncated"]
 
 
 def verify_images(reader, connection, response, request):
@@ -192,8 +192,9 @@ def verify_images(reader, connection, response, request):
             '<a href="/next.jpg"><img src="/smaller.jpg" alt="Другой товар"></a>')
     text = "# " + caption + "\nОписание и условия доставки"
     result = json.loads(reader["response_body"](page, base, "Меню\n" * 8000 + text))
-    assert result == {"title": title, "markdown_truncated": True, "markdown": text,
-                      "images": [{"url": "https://shop.example.org" + paths[0], "alt": caption}]}
+    assert result["title"] == title and result["markdown_truncated"] and result["markdown"] == text
+    assert result["images"][0] == {"url": "https://shop.example.org" + paths[0], "alt": caption}
+    assert result["images"][1]["url"] == "https://shop.example.org/next.jpg"
     page = ('<title>Номер token hidden</title><img src="/logo.png"><img src="/basket.gif"><img src="/vk-2.png">'
             '<img src="/other.jpg" width="24"><img src="/buttons/search.png"><img src="/social/a.png">'
             '<a href="/large.jpg?signature=test"><img src="/actual.jpg" alt="secret"></a>')

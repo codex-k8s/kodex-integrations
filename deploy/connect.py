@@ -18,7 +18,7 @@ ENGINES = {
     "bing images": {"www.bing.com"},
     "yandex": {"yandex.ru"},
     "yandex images": {"yandex.ru"},
-    "duckduckgo": {"duckduckgo.com", "html.duckduckgo.com", "lite.duckduckgo.com"},
+    "duckduckgo": {"html.duckduckgo.com"},
     "wikipedia": {"ru.wikipedia.org", "en.wikipedia.org"},
     "braveapi": {"api.search.brave.com"},
 }
@@ -82,6 +82,8 @@ async def resolve(host, blocked):
         return [r[4][0] for r in records]
 
     a, aaaa = await asyncio.gather(lookup(socket.AF_INET), lookup(socket.AF_INET6))
+    if not a and not aaaa:
+        raise socket.gaierror
     return validate(a + aaaa, blocked)
 
 
@@ -127,10 +129,21 @@ async def relay(reader, writer, remaining):
 
 async def tunnel(reader, writer, allowed, blocked):
     """Публичный адрес проверен до выдачи 200, подключение только по литералу."""
-    async with asyncio.timeout(5):
-        request = await reader.readuntil(b"\r\n\r\n")
-        host = destination(request, allowed)
-        address = await resolve(host, blocked)
+    try:
+        async with asyncio.timeout(5):
+            request = await reader.readuntil(b"\r\n\r\n")
+            host = destination(request, allowed)
+            address = await resolve(host, blocked)
+    except (socket.gaierror, TimeoutError, ValueError) as error:
+        if allowed is not None:
+            raise
+        # До TLS возвращаем только фиксированную категорию, без имени, адреса и ответа DNS.
+        code, reason = (502, "DNS") if isinstance(error, socket.gaierror) else (
+            (504, "TIMEOUT") if isinstance(error, TimeoutError) else (403, "POLICY")
+        )
+        writer.write(f"HTTP/1.1 {code} Forbidden\r\nX-Reader-Error: {reason}\r\nContent-Length: 0\r\n\r\n".encode())
+        await writer.drain()
+        return
     writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
     await writer.drain()
     hello = await client_hello(reader, host)
@@ -140,8 +153,10 @@ async def tunnel(reader, writer, allowed, blocked):
     try:
         upstream.write(hello)
         await upstream.drain()
+        # Лимит туннеля включает TLS, заголовки и служебные байты HTTP поверх 10 МиБ HTML.
+        limit = (12 if allowed is None else 4) * 1024 * 1024
         tasks = [asyncio.create_task(relay(reader, upstream, 128 * 1024)),
-                 asyncio.create_task(relay(remote, writer, 4 * 1024 * 1024))]
+                 asyncio.create_task(relay(remote, writer, limit))]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:

@@ -32,7 +32,7 @@ func main() {
 			Version: "1.0.0", HealthOperationID: p.health, Description: p.description,
 			Choices: []integrationpackage.OpenAPIImportChoice{{OperationID: p.health, Risk: "READ", ApprovalPolicy: "NONE"}, {OperationID: p.operation, Risk: p.risk, ApprovalPolicy: p.approval}}}
 		if p.name == "crawl4ai" {
-			options.Version = "1.1.0"
+			options.Version = "1.2.0"
 			options.Choices = append(options.Choices, integrationpackage.OpenAPIImportChoice{OperationID: "crawlRead", Risk: "READ", ApprovalPolicy: "NONE"})
 		}
 		pkg, err := integrationpackage.DraftOpenAPIPackage(context.Background(), source, options)
@@ -62,7 +62,13 @@ func main() {
 			}
 			good, bad := `{"query":{"q":"публичный пример","language":"ru-RU","format":"json"}}`, `{"query":{"q":"пример","format":"html"}}`
 			if capability.OpenAPI.OperationID == "crawlRead" {
-				good, bad = `{"query":{"url":"https://example.org/","f":"raw"}}`, `{"query":{"url":"file:///etc/hosts","f":"raw"}}`
+				if _, err := capability.ValidateInput([]byte(`{"query":{"url":"https://example.org/","f":"raw"}}`)); err != nil {
+					panic("legacy read rejected")
+				}
+				if _, err := capability.ValidateInput([]byte(`{"query":{"url":"https://example.org/","f":"raw","follow":"all"}}`)); err == nil {
+					panic("unsupported redirect policy accepted")
+				}
+				good, bad = `{"query":{"url":"https://example.org/","f":"raw","follow":"safe"}}`, `{"query":{"url":"file:///etc/hosts","f":"raw"}}`
 			} else if p.name == "crawl4ai" {
 				good, bad = `{"body":{"url":"https://example.org/","f":"raw"}}`, `{"body":{"url":"file:///etc/hosts","f":"raw"}}`
 			}
