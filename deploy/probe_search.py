@@ -20,7 +20,7 @@ def response(host, target, link):
             return None
         assert target.startswith("/search?")
         return (f'<html><ol id="b_results"><li class="b_algo"><h2><a href="{OTHER}">'
-                'XR-007.13/A</a></h2><p>Unrelated document</p></li></ol></html>').encode()
+                'XR-0071.2/A</a></h2><p>Unrelated document</p></li></ol></html>').encode()
     assert host == "yandex.ru" and params["text"] == [QUERY]
     if target.startswith("/images/search?"):
         viewer = {"snippet": {"url": link, "title": QUERY, "text": "Product image"},

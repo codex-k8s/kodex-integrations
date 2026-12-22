@@ -203,6 +203,9 @@ class Search(unittest.TestCase):
             ("Паспорт AX_700-B", "ru-RU", "Паспорт AX700B", "Паспорт AX_700-C"),
             ("ZX-224-11", "en", "ZX-224-11", "ZX-224-11-X"),
             ("USB-C 3.2", "en", "USB C 3.2", "USB-C 3.1"),
+            ("ГОСТ 7.0.100-2018", "ru", "ГОСТ 7 0 100 2018", "ГОСТ 7.01.00-2018"),
+            ("AX700-12", "en", "AX-700/12", "AX-7001/2"),
+            ("123 456 000", "all", "123-456-000", "456 123 000"),
         ]
         for q, lang, title, other in cases:
             with self.subTest(q=q):
@@ -216,6 +219,30 @@ class Search(unittest.TestCase):
                 self.assertEqual([x["outcome"] for x in result["attempts"]], ["UNRELATED", "MATCH"])
                 self.assertEqual([call[:4] for call in calls], [(q, lang, 2, n) for n in ("bing", "yandex")])
                 self.assertTrue(all(0 < call[-1] <= 6 for call in calls))
+
+    def test_identifier_boundaries_and_filenames(self):
+        for suffix in ("", " images"):
+            first, second = "bing" + suffix, "yandex" + suffix
+            query = "AB-001/23.X"
+            args = {"q": query, "engines": first + "," + second}
+            page = "https://example.org/catalog"
+            wrong = {"engine": first, "title": "AB-0012/3.X", "url": page, "img_src": page + ".jpg"}
+            right = dict(wrong, engine=second, title="AB 001 23 X")
+            for key, extension in (("url", ".html"), ("img_src", ".JPG")):
+                with self.subTest(category=suffix or "general", field=key):
+                    image = dict(right, title="Photo")
+                    image[key] = page + "/AB%2D001/23.X" + extension
+                    others = [dict(wrong, title="AB 0012 3 X"), dict(wrong, title="AB-001/23.X7")]
+                    for name in ("AB-0012-3.X", "AB-001-23.X-extra"):
+                        other = dict(wrong, title="Photo")
+                        other[key] = page + "/" + name + extension + "?q=" + query
+                        others.append(other)
+                    result, calls = self.run_search(args, {first: ([wrong, *others], None),
+                                                           second: ([right, image], None)})
+                    self.assertEqual([call[3] for call in calls], [first, second])
+                    self.assertEqual([a["outcome"] for a in result["attempts"]], ["UNRELATED", "MATCH"])
+                    self.assertEqual(result["search_status"], "MATCH")
+                    self.assertEqual(result["results"], [right, image])
 
     def test_images(self):
         args = {"q": "Лесная сова", "engines": "bing images"}

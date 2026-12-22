@@ -3,6 +3,7 @@
 import json
 import logging
 import re
+from itertools import accumulate
 from time import monotonic
 from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
@@ -18,6 +19,7 @@ when where which who why with would could you и на по с о а в во от
 чем как что когда где зачем кто почему какой какие какая какое это можно ли мне""".split())
 WORD = r"[^\W_]+"
 COMPOUND = re.compile(WORD + r"(?:[._:/+\-‐‑–—]" + WORD + r")*")
+FILE_SUFFIX = re.compile(r"\.(?:html?|pdf|jpe?g|png|gif|webp|avif|bmp|tiff?|svg)$", re.I)
 FAILURES = {"timeout", "access denied", "too many requests", "parsing error", "proxy error",
             "CAPTCHA", "server API error", "unavailable"}
 
@@ -40,13 +42,25 @@ def stem(word):
                   r"ов|ев|ую|ей|[аеёиоуыюя]|s)$", "", word)
 
 
+def identifier(parts):
+    """Запоминаем позиции концов частей в записи без разделителей, включая последнюю."""
+    return "".join(parts), frozenset(accumulate(map(len, parts)))
+
+
 def criteria(query):
     """Идентификаторы с цифрами требуют все части в исходном порядке и без потери нулей."""
     identifiers, words = [], set()
-    for part in COMPOUND.findall(normalize("NFKC", query)):
+    query = normalize("NFKC", query)
+    if re.fullmatch(r"\d+(?:\s+\d+)+", query.strip()):
+        # Номер с пробелами ищем целиком, иначе перестановка групп тоже даст совпадение.
+        return [identifier(tokens(query))], words
+    for part in COMPOUND.findall(query):
         parts = tokens(part)
         if any(c.isdigit() for c in part) or len(parts) > 1 and part.isupper():
-            identifiers.append("".join(parts))
+            if len(parts) > 1:
+                # На стыке букв и цифр допустим дополнительный разделитель, например AX700-12 и AX-700/12.
+                parts = [run for word in parts for run in re.findall(r"\d+|[^\W\d_]+", word)]
+            identifiers.append(identifier(parts))
         else:
             words.update(stem(word) for word in parts if word not in STOP)
     if not words and not identifiers:
@@ -55,24 +69,27 @@ def criteria(query):
 
 
 def contains_id(needle, parts):
-    """Сравниваем целые последовательные токены. Допускаем другой разделитель или слитное написание."""
-    for start, part in enumerate(parts):
-        if not needle.startswith(part):
+    """Разделитель можно изменить или опустить, но нельзя перенести внутрь другой части."""
+    value, ends = needle
+    for start, (first, _) in enumerate(parts):
+        if not value.startswith(first):
             continue
-        length = len(part)
-        while length < len(needle) and start + 1 < len(parts):
-            start += 1
-            if not needle.startswith(parts[start], length):
+        offset = 0
+        for index in range(start, len(parts)):
+            part, boundaries = parts[index]
+            if not value.startswith(part, offset):
                 break
-            length += len(parts[start])
-        if length == len(needle):
-            return True
+            if len(ends) > 1 and any(offset + end not in ends for end in boundaries):
+                break
+            offset += len(part)
+            if offset == len(value):
+                return True
     return False
 
 
 def id_parts(text):
     # Не принимаем префикс длинного номера за искомый идентификатор.
-    return ["".join(tokens(part)) for part in COMPOUND.findall(normalize("NFKC", text))]
+    return [identifier(tokens(part)) for part in COMPOUND.findall(normalize("NFKC", text))]
 
 
 def relevant(row, required):
@@ -87,8 +104,13 @@ def relevant(row, required):
     # Не принимаем параметры ссылки (в частности, эхо q) за доказательство совпадения.
     for key in ("url", "img_src"):
         if key in row:
-            path = unquote(urlsplit(row[key]).path[:2048])
-            candidates.append([part for segment in path.split("/") for part in id_parts(segment)])
+            path = urlsplit(row[key]).path
+            if len(path) > 2048:
+                continue
+            path = unquote(path)
+            # Расширение файла не является частью номера. Сохраняем также исходную форму.
+            for variant in dict.fromkeys((path, FILE_SUFFIX.sub("", path))):
+                candidates.append([part for segment in variant.split("/") for part in id_parts(segment)])
     return all(any(contains_id(needle, field) for field in candidates) for needle in identifiers)
 
 
