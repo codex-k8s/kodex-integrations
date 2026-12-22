@@ -131,6 +131,7 @@ def verify_reader(source):
         assert connection.request.call_count == 1
         response.status = 200
         response.headers.get_content_type.return_value = "text/html"
+        response.headers.get_all.return_value = ["text/html"]
         response.getheader.side_effect = lambda name, default=None: default
         response.read.return_value = b"<article>Readable text</article>"
         assert request("https://example.org/article") == ("200 OK", {"markdown": "Readable text"})

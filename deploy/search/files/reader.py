@@ -20,6 +20,8 @@ MAX_HTML = 10 * 1024 * 1024
 MAX_COMPRESSED = MAX_HTML + 65536
 MAX_READ_RESPONSE = 20 * 1024
 MAX_REDIRECTS = 3
+ORIGINAL_FIELDS = ("data-full", "data-full-src", "data-large", "data-large-image", "data-large_image",
+                   "data-zoom-image", "data-original", "data-original-src")
 HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 OPAQUE = re.compile(r"[a-zA-Z0-9_-]{24,}|[0-9]{10,}")
 IMAGE_FILE = re.compile(r"\.(?:jpe?g|png|webp|avif|gif)$", re.I)
@@ -114,20 +116,22 @@ class PageImages(HTMLParser):
         self.groups = [{}, {}, {}, {}, {}]
         self.picture = None
         self.links_found = {}
+        self.metadata_truncated = False
 
     def add(self, rank, value, alt="", href=None):
         group = self.groups[rank]
         url = public_url(self.base, value, image=True)
         if not url:
             return
+        if len(group) > MAX_IMAGES:
+            return True
         item = {"url": url}
         if alt:
             item["alt"] = alt
         if href:
             item["href"] = href
-        if len(group) <= MAX_IMAGES:
-            if url not in group or len(group[url]) == 1:
-                group[url] = item
+        if url not in group or len(group[url]) == 1:
+            group[url] = item
         return True
 
     def best_source(self, values):
@@ -136,6 +140,7 @@ class PageImages(HTMLParser):
         for key in ("data-srcset", "data-lazy-srcset", "srcset"):
             source = values.get(key, "")
             if len(source) > 65536:
+                self.metadata_truncated = True
                 continue
             for entry in source.split(","):
                 parts = entry.split()
@@ -160,6 +165,10 @@ class PageImages(HTMLParser):
         elif tag == "a":
             self.anchor = values.get("href")
             self.href = public_url(self.base, self.anchor)
+            for key in (*ORIGINAL_FIELDS, "data-src"):
+                if public_url(self.base, values.get(key), image=True):
+                    self.anchor = values[key]
+                    break
             self.title = label(values.get("title"))
             if not self.add(0, self.anchor, self.title) and self.href and len(self.links_found) <= MAX_IMAGES:
                 self.links_found.setdefault(self.href, None)
@@ -181,12 +190,12 @@ class PageImages(HTMLParser):
             alt = label(values.get("alt"))
             if alt.lower() in ("", "продукт", "товар", "product"):
                 alt = label(values.get("title")) or self.title or alt
-            for key in ("data-full", "data-full-src", "data-large", "data-large-image", "data-zoom-image", "data-original"):
-                if self.add(0, values.get(key), alt, self.href):
-                    return
             # В галерее ссылка вокруг миниатюры часто ведёт на полноразмерный оригинал.
             if self.anchor and self.add(0, self.anchor, alt):
                 return
+            for key in ORIGINAL_FIELDS:
+                if self.add(0, values.get(key), alt, self.href):
+                    return
             for key in ("width", "height"):
                 size = values.get(key, "")
                 if re.fullmatch(r"[0-9]{1,3}", size) and int(size) <= 48:
@@ -198,7 +207,7 @@ class PageImages(HTMLParser):
                 source = self.picture[0]
             if source and self.add(rank, source[1], alt, self.href):
                 return
-            for name in ("data-src", "data-lazy-src", "data-lazy", "data-original-src", "src"):
+            for name in ("data-src", "data-lazy-src", "data-lazy", "data-lazyload", "src"):
                 if self.add(rank, values.get(name), alt, self.href):
                     break
 
@@ -216,15 +225,18 @@ class PageImages(HTMLParser):
         if self.in_title and not self.json_ld:
             # При слишком длинном заголовке отклоняем его целиком.
             self.page_title = (self.page_title + data[:513])[:513]
-        elif self.json_ld and len(data) <= 65536:
+        elif self.json_ld and len(data) > 65536:
+            self.metadata_truncated = True
+        elif self.json_ld:
             try:
                 self.product(json.loads(data))
             except (ValueError, RecursionError):
                 pass
 
     def product(self, node, depth=0):
-        """Обходим только узлы описания товара, без разрешения внешних ссылок JSON-LD."""
+        """Обходим описания товаров, статей и галерей без разрешения внешних ссылок JSON-LD."""
         if depth > 8:
+            self.metadata_truncated = True
             return
         if isinstance(node, list):
             for item in node:
@@ -271,6 +283,8 @@ def response_body(page, url, markdown, *, read=False):
     fields = {"images": links[:MAX_IMAGES]} if links else {}
     if not markdown.strip() and not links:
         raise ReadFailure("EMPTY")
+    if images.metadata_truncated:
+        fields["metadata_truncated"] = True
     if len(links) > MAX_IMAGES:
         fields["images_truncated"] = True
     if links and title:
@@ -336,7 +350,8 @@ def page_url(url):
 
 def read_html(response):
     """Ограничиваем отдельно размер передачи и распакованного HTML, принимаем один поток gzip."""
-    if response.headers.get_content_type() != "text/html" or response.getheader("Content-Range") is not None:
+    if (len(response.headers.get_all("Content-Type", [])) != 1
+            or response.headers.get_content_type() != "text/html" or response.getheader("Content-Range") is not None):
         raise ReadFailure("MIME")
     encoding = response.getheader("Content-Encoding", "identity").lower()
     if encoding not in ("gzip", "identity"):
@@ -399,7 +414,7 @@ def fetch(url, follow=False):
             response = connection.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader("Location")
-                if not follow or not location:
+                if not follow or not location or len(response.headers.get_all("Location", [])) != 1:
                     raise ReadFailure("REDIRECT")
                 if len(location) > 2048 or re.search(r"[\\\x00-\x20\x7f#]", location) or location.startswith("///"):
                     raise ReadFailure("POLICY")
@@ -436,7 +451,8 @@ def parameters(environ):
         body = dict(pairs)
         if len(body) != len(pairs) or body.get("follow", "safe") != "safe":
             raise ValueError
-        return body, body.pop("follow", None) == "safe"
+        follow = body.pop("follow", None) == "safe"
+        return body, follow
     if query or not 0 < length <= 4096 or environ.get("CONTENT_TYPE", "").split(";")[0] != "application/json":
         raise ValueError
     return json.loads(environ["wsgi.input"].read(length)), False
