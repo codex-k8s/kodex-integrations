@@ -135,13 +135,12 @@ async def tunnel(reader, writer, allowed, blocked):
             host = destination(request, allowed)
             address = await resolve(host, blocked)
     except (socket.gaierror, TimeoutError, ValueError) as error:
-        if allowed is not None:
-            raise
         # До TLS возвращаем только фиксированную категорию, без имени, адреса и ответа DNS.
-        code, reason = (502, "DNS") if isinstance(error, socket.gaierror) else (
-            (504, "TIMEOUT") if isinstance(error, TimeoutError) else (403, "POLICY")
+        status, reason = ("502 Bad Gateway", "DNS") if isinstance(error, socket.gaierror) else (
+            ("504 Gateway Timeout", "TIMEOUT") if isinstance(error, TimeoutError) else ("403 Forbidden", "POLICY")
         )
-        writer.write(f"HTTP/1.1 {code} Forbidden\r\nX-Reader-Error: {reason}\r\nContent-Length: 0\r\n\r\n".encode())
+        detail = f"X-Reader-Error: {reason}\r\n" if allowed is None else ""
+        writer.write(f"HTTP/1.1 {status}\r\n{detail}Content-Length: 0\r\n\r\n".encode())
         await writer.drain()
         return
     writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")

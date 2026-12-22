@@ -48,11 +48,12 @@ def python_runtime(cache, root):
     return root / "usr/local"
 
 
-def tls(directory, name):
+def tls(directory, name, extra_host=None):
     """Сертификаты существуют только внутри приватного временного каталога теста."""
     directory.mkdir()
+    names = "DNS:" + name + (",DNS:" + extra_host if extra_host else "")
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-                    "-subj", "/CN=" + name, "-addext", "subjectAltName=DNS:" + name,
+                    "-subj", "/CN=" + name, "-addext", "subjectAltName=" + names,
                     "-keyout", "key", "-out", "cert"], cwd=directory, check=True, capture_output=True)
     (directory / "tls.pem").write_bytes((directory / "cert").read_bytes() + (directory / "key").read_bytes())
 
@@ -118,6 +119,8 @@ def smoke(root, app, cache, engine, reader, scenario):
               "searxng.contactURL": "https://operator.test/contact"}
     if engine == "bing":
         values.update({"searxng.engines": "{bing}", "searxng.contactURL": ""})
+        if scenario == "fallback":
+            values["searxng.engines"] = "{bing,bing images,yandex,yandex images}"
         if scenario == "captcha":
             values.update({"searxng.defaultLanguage": "en-US", "searxng.bingMarket": "en-GB"})
     elif engine == "braveapi":
@@ -135,7 +138,7 @@ def smoke(root, app, cache, engine, reader, scenario):
     origin, operations = requests(app, engine)
     tls(root / "edge", origin)
     hosts = {"bing": "www.bing.com", "braveapi": "api.search.brave.com", "wikipedia": "ru.wikipedia.org"}
-    tls(root / "origin", hosts[engine] if search else "article.test")
+    tls(root / "origin", hosts[engine] if search else "article.test", "yandex.ru" if scenario == "fallback" else None)
     if search and engine == "braveapi":
         # Только фиктивные данные автономной проверки, внешние реквизиты не используются.
         from search.files.provider import materialize
@@ -144,7 +147,7 @@ def smoke(root, app, cache, engine, reader, scenario):
         settings = config / "settings.yml"
         materialize(settings, fake, settings)
         fake.unlink()
-    for script in ("probe.py", "connect.py"):
+    for script in ("probe.py", "connect.py", "probe_search.py"):
         (root / "origin" / script).write_bytes((HERE / script).read_bytes())
     auth = "Bearer " + secrets.token_hex(32)
     (root / "edge/authorization.sha256").write_text(hashlib.sha256(auth.encode()).hexdigest() + "\n")
@@ -194,7 +197,7 @@ if __name__ == "__main__":
         scenarios = ["normal"]
         if name == "searxng" and args.engine == "bing":
             # Ошибка движка приостанавливает следующие запросы, поэтому проверки запускаются раздельно.
-            scenarios = ["captcha", "quota", "unknown", "redirect"]
+            scenarios = ["captcha", "quota", "unknown", "redirect", "fallback"]
         for scenario in scenarios:
             with tempfile.TemporaryDirectory() as work:
                 smoke(Path(work), name, args.crawl_layers, args.engine, args.reader, scenario)

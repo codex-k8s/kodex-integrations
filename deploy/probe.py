@@ -2,6 +2,7 @@
 
 import asyncio
 import connect
+import probe_search
 import http.client
 import json
 import socket
@@ -9,7 +10,7 @@ import ssl
 import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 if not __debug__ or {name for _, name in socket.if_nameindex()} != {"lo"}:
     raise SystemExit("Expected assertions and loopback only")
@@ -17,6 +18,7 @@ AUTH, service, operations, scenario = json.loads(input())
 search = "/search" in operations
 engine = operations["/search"]["input"]["query"]["engines"] if search else "reader"
 bing = engine == "bing"
+fallback = scenario == "fallback"
 host = {"bing": "www.bing.com", "wikipedia": "ru.wikipedia.org",
         "braveapi": "api.search.brave.com", "reader": "article.test"}[engine]
 link = "https://article.test/fixture"
@@ -32,13 +34,13 @@ async def resolve(target, _blocked):
             raise ValueError
         if target == "slow.test":
             raise TimeoutError
-    assert target == host
+    assert target == host or (fallback and target == "yandex.ru")
     return "127.0.0.1"
 
 
 def run_tunnel():
     connect.resolve = resolve
-    asyncio.run(connect.serve({"127.0.0.1"}, [engine], ()))
+    asyncio.run(connect.serve({"127.0.0.1"}, probe_search.ENGINES if fallback else [engine], ()))
 
 
 class Origin(BaseHTTPRequestHandler):
@@ -46,10 +48,15 @@ class Origin(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        assert self.headers["Host"] == host and not self.headers.get("Authorization")
+        assert not self.headers.get("Authorization")
+        assert self.headers["Host"] == host or (fallback and self.headers["Host"] == "yandex.ru")
         seen.append(self.path)
         status = 200
-        if engine == "braveapi":
+        if fallback:
+            body = probe_search.response(self.headers["Host"], self.path, link)
+            if body is None:
+                return
+        elif engine == "braveapi":
             assert self.headers["X-Subscription-Token"] == "synthetic-value-for-isolated-probe"
             if len(seen) == 1:
                 body = json.dumps({"web": {"results": [{"type":"search_result", "url":link, "title":"Fixture",
@@ -134,7 +141,7 @@ def call(key, auth=AUTH, body=None, query=None):
         connection.close()
 
 
-with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
+with (ThreadingHTTPServer if fallback else HTTPServer)(("127.0.0.1", 443), Origin) as proxy:
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain("/mock/tls.pem")
     proxy.socket = context.wrap_socket(proxy.socket, server_side=True)
@@ -157,7 +164,10 @@ with HTTPServer(("127.0.0.1", 443), Origin) as proxy:
     assert call(health, None)[0] == call(health, "Bearer invalid")[0] == 403
     code, info = call(health)
     assert code == 200
-    if search:
+    if fallback:
+        assert {item["name"] for item in info["engines"]} == set(probe_search.ENGINES)
+        probe_search.check(call, seen, link)
+    elif search:
         expected = {"duckduckgo", "wikipedia"} if engine == "wikipedia" else {engine}
         assert {item["name"] for item in info["engines"]} == expected
         assert "synthetic-value-for-isolated-probe" not in json.dumps(info)
