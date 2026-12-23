@@ -11,7 +11,7 @@ import ssl
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import jsonschema
 import yaml
@@ -19,6 +19,7 @@ import yaml
 import connect
 import local
 from search.files.provider import materialize
+from search.files import kodex_api as api
 from search.files.kodex_api import project
 from test import APPS, SCHEMA, SCHEMA_NAMES, render
 
@@ -177,7 +178,186 @@ class Managed(unittest.TestCase):
             self.assertTrue(tokens[0] != tokens[1])
 
 
+class Search(unittest.TestCase):
+    def setUp(self):
+        self.engines = {n: ["images" if n.endswith(" images") else "general"] for n in local.SEARCH_ENGINES}
+
+    def run_search(self, args, responses):
+        calls = []
+
+        def fetch(q, lang, page, name, timeout):
+            calls.append((q, lang, page, name, timeout))
+            return responses[name]
+
+        profile = api.plan({"format": "json", **args}, self.engines, "auto")
+        body = api.search_page(*profile, self.engines, fetch)
+        self.assertLessEqual(len(body), 16384)
+        return json.loads(body), calls
+
+    def test_exact_and_ordinary(self):
+        cases = [
+            ("Почему небо голубое?", "ru-RU", "Голубое небо над горами", "Почему небо темнеет"),
+            ("how do solar panels work", "en", "Solar panels explained", "How elections work"),
+            ("AB-001/23.X", "all", "AB 001 23 X", "AB-1/23.X"),
+            ("ГОСТ 7.0.100-2018", "ru", "ГОСТ 7.0.100–2018", "ГОСТ 7.0.100-2017"),
+            ("Паспорт AX_700-B", "ru-RU", "Паспорт AX700B", "Паспорт AX_700-C"),
+            ("ZX-224-11", "en", "ZX-224-11", "ZX-224-11-X"),
+            ("USB-C 3.2", "en", "USB C 3.2", "USB-C 3.1"),
+            ("ГОСТ 7.0.100-2018", "ru", "ГОСТ 7 0 100 2018", "ГОСТ 7.01.00-2018"),
+            ("AX700-12", "en", "AX-700/12", "AX-7001/2"),
+            ("123 456 000", "all", "123-456-000", "456 123 000"),
+        ]
+        for q, lang, title, other in cases:
+            with self.subTest(q=q):
+                args = {"q": q, "language": lang, "pageno": "2", "engines": "bing,yandex"}
+                rejected = {"engine": "bing", "url": "https://example.org/?q=" + q, "title": other}
+                link = {"engine": "yandex", "url": "https://example.org/page", "title": title}
+                result, calls = self.run_search(args, {"bing": ([rejected], None),
+                                                       "yandex": ([dict(rejected, engine="yandex"), link], None)})
+                self.assertEqual(result["results"], [link])
+                self.assertEqual(result["search_status"], "MATCH")
+                self.assertEqual([x["outcome"] for x in result["attempts"]], ["UNRELATED", "MATCH"])
+                self.assertEqual([call[:4] for call in calls], [(q, lang, 2, n) for n in ("bing", "yandex")])
+                self.assertTrue(all(0 < call[-1] <= 6 for call in calls))
+
+    def test_spaced_identifiers_in_text_and_images(self):
+        for suffix in ("", " images"):
+            first, second = "bing" + suffix, "yandex" + suffix
+            for query, wrong, right in (
+                ("Паспорт 123 456 000", "Паспорт 456 123 000", "Паспорт 123-456-000"),
+                ("Паспорт 123-456 000", "Паспорт 000 123-456", "Паспорт 123-456-000"),
+                ("XR 007-12 A", "XR 007-12 B", "XR 007 12 A"),
+                ("XR-007 12/A", "12/A XR-007", "XR-007.12/A"),
+                ("XR 007 12 A", "XR 12 007 B", "XR-007.12/A"),
+                ("XR 007 12 A", "XR 007 12 B", "XR00712A"),
+                ("Схема 001 020 блока", "Схема 020 001 блока", "Схема 001020 блока"),
+            ):
+                with self.subTest(category=suffix, query=query, wrong=wrong):
+                    args = {"q": query, "engines": first + "," + second}
+                    page = "https://example.org/catalog"
+                    rejected = {"engine": first, "title": wrong, "url": page, "img_src": page + ".jpg"}
+                    match = dict(rejected, engine=second, title=right)
+                    result, calls = self.run_search(args, {first: ([rejected], None), second: ([match], None)})
+                    self.assertEqual([call[3] for call in calls], [first, second])
+                    self.assertEqual(result["results"], [match])
+
+    def test_paid_engine_requires_explicit_choice(self):
+        profile = {"braveapi": ["general"]}
+        args = {"q": "Горы", "format": "json"}
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            api.plan(args, profile, "auto")
+        self.assertEqual(api.plan(dict(args, engines="braveapi"), profile, "auto")[-1], ["braveapi"])
+
+    def test_identifier_boundaries_and_filenames(self):
+        for suffix in ("", " images"):
+            first, second = "bing" + suffix, "yandex" + suffix
+            query = "AB-001/23.X"
+            args = {"q": query, "engines": first + "," + second}
+            page = "https://example.org/catalog"
+            wrong = {"engine": first, "title": "AB-0012/3.X", "url": page, "img_src": page + ".jpg"}
+            right = dict(wrong, engine=second, title="AB 001 23 X")
+            for key, extension in (("url", ".html"), ("img_src", ".JPG")):
+                with self.subTest(category=suffix or "general", field=key):
+                    image = dict(right, title="Photo")
+                    image[key] = page + "/AB%2D001/23.X" + extension
+                    others = [dict(wrong, title="AB 0012 3 X"), dict(wrong, title="AB-001/23.X7")]
+                    for name in ("AB-0012-3.X", "AB-001-23.X-extra"):
+                        other = dict(wrong, title="Photo")
+                        other[key] = page + "/" + name + extension + "?q=" + query
+                        others.append(other)
+                    result, calls = self.run_search(args, {first: ([wrong, *others], None),
+                                                           second: ([right, image], None)})
+                    self.assertEqual([call[3] for call in calls], [first, second])
+                    self.assertEqual([a["outcome"] for a in result["attempts"]], ["UNRELATED", "MATCH"])
+                    self.assertEqual(result["search_status"], "MATCH")
+                    self.assertEqual(result["results"], [right, image])
+
+    def test_images(self):
+        args = {"q": "Лесная сова", "engines": "bing images"}
+        row = {"engine": "yandex images", "title": args["q"], "url": "https://example.org/article"}
+        image = dict(row, img_src="https://example.org/photo.jpg")
+        for failure, rows in [("timeout", []), (None, [dict(row, engine="bing images")]),
+                              (None, [dict(image, engine="bing images", title="Сосновый лес")])]:
+            result, calls = self.run_search(args, {"bing images": (rows, failure), "yandex images": ([row, image], None)})
+            self.assertEqual(result["results"], [image])
+            self.assertEqual(result["search_status"], "PARTIAL" if failure else "MATCH")
+            self.assertEqual(result["unresponsive_engines"], [["bing images", "timeout"]] if failure else [])
+            self.assertEqual([c[3] for c in calls], ["bing images", "yandex images"])
+            self.assertEqual({a["category"] for a in result["attempts"]}, {"images"})
+
+    def test_absence_partial_and_outage(self):
+        for errors, status in [([None, None, None], "NO_MATCH"),
+                               (["proxy error", "timeout", None], "PARTIAL"),
+                               (["CAPTCHA", "timeout", "NEVER"], "UNAVAILABLE")]:
+            responses = {name: ([], error) for name, error in zip(api.WEB, errors)}
+            result, calls = self.run_search({"q": "How does photosynthesis work?"}, responses)
+            self.assertEqual(result["search_status"], status)
+            self.assertEqual(result["results"], [])
+            self.assertEqual([c[3] for c in calls], ["bing", "duckduckgo", "yandex"])
+            self.assertNotIn("NEVER", str(result))
+            self.assertNotIn("photosynthesis", str(result["attempts"]))
+
+    def test_language_and_profile(self):
+        self.assertEqual(api.plan({"q": "Сова", "format": "json"}, self.engines, "auto")[1:],
+                         ("ru-RU", 1, "general", ["yandex", "bing", "duckduckgo"]))
+        args = {"q": "!!g !bi :en XX-001", "format": "json", "engines": "bing"}
+        self.assertEqual(api.plan(args, {"bing": [], "braveapi": []}, "ru-RU"),
+                         (args["q"], "ru-RU", 1, "general", ["bing"]))
+        for invalid in [{"engines": "reader"}, {"engines": "bing,yandex images"}, {"q": " "},
+                        {"language": "fr"}, {"pageno": "0"}, {"timeout_limit": "50"}, {"format": "html"}]:
+            with self.assertRaises(ValueError):
+                api.plan({**args, **invalid}, self.engines, "auto")
+
+    def test_no_retry_after_success_and_deadline(self):
+        good = {"engine": "bing", "url": "https://example.org/a", "title": "rainbow"}
+        result, calls = self.run_search({"q": "rainbow"}, {"bing": ([good], None)})
+        self.assertEqual(result["results"], [good])
+        self.assertEqual(len(calls), 1)
+        with patch.object(api, "monotonic", side_effect=[0, 0, api.BUDGET + 1, api.BUDGET + 1]):
+            result, calls = self.run_search({"q": "rainbow"}, {"bing": ([], "timeout")})
+        self.assertEqual(result["search_status"], "UNAVAILABLE")
+        self.assertEqual(len(calls), 1)
+
+    def test_fixed_proxy_source(self):
+        with tempfile.TemporaryDirectory() as work:
+            target = local.proxy_source(Path(work))
+            self.assertEqual(target.read_bytes(), (local.HERE / "connect.py").read_bytes())
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+            with self.assertRaises(FileExistsError):
+                local.proxy_source(Path(work))
+
+    def test_profile_and_destinations(self):
+        images = {name: name for name in ("edge", *APPS)}
+        profile = local.values(images, images)["searxng"]["engines"]
+        allowed = set().union(*(connect.ENGINES[name] for name in profile))
+        self.assertEqual(allowed, {"www.bing.com", "yandex.ru", "html.duckduckgo.com"})
+        for host in allowed | {"www.bing.com.example.org", "example.org", "lite.duckduckgo.com", "yandex.com"}:
+            packet = f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode()
+            if host in allowed:
+                self.assertEqual(connect.destination(packet, allowed), host)
+            else:
+                with self.assertRaises(ValueError):
+                    connect.destination(packet, allowed)
+        with patch.object(local, "command", return_value="192.0.2.15") as command:
+            local.proxy("searxng", "test", ["192.0.2.10"], [])
+            self.assertEqual(command.call_args_list[0].args[0][-1], ",".join(profile))
+
+
+
 class Filter(unittest.IsolatedAsyncioTestCase):
+    async def test_proxy_search_error(self):
+        for host, status, failure in (("other.test", "403 Forbidden", None),
+                                      ("www.bing.com", "502 Bad Gateway", socket.gaierror()),
+                                      ("www.bing.com", "504 Gateway Timeout", TimeoutError())):
+            reader = asyncio.StreamReader()
+            reader.feed_data(f"CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n".encode())
+            writer = Mock(drain=AsyncMock())
+            with patch.object(connect, "resolve", side_effect=failure) as resolve:
+                await connect.tunnel(reader, writer, connect.ENGINES["bing"], ())
+                if failure is None:
+                    resolve.assert_not_called()
+            writer.write.assert_called_once_with(f"HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n".encode())
+
     def test_connect(self):
         for host in ("127.0.0.1", "2130706433", "0x7f.0.0.1", "user@example.org", "[::1]", "cluster.svc"):
             with self.assertRaises(ValueError):

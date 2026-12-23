@@ -25,6 +25,7 @@ KUBE = ["kubectl", "--context", CONTEXT]
 HELM = ["helm", "--kube-context", CONTEXT, "--namespace", NS]
 SOCKET = "/run/k3s/containerd/containerd.sock"
 LABEL = "integrations.kodex.io/installation"
+SEARCH_ENGINES = ("bing", "bing images", "yandex", "yandex images", "duckduckgo")
 
 
 def command(args, *, payload=None, stream=None, timeout=60):
@@ -97,10 +98,20 @@ def import_images(nodes, cache):
     return images
 
 
-def proxy(app, uid, clients, deny, engines=("bing",)):
+def proxy_source(state):
+    """Фиксируем код для перезапуска Docker даже при закрытом checkout или его удалении."""
+    target = state / "connect.py"
+    with target.open("xb") as stream:
+        stream.write((HERE / "connect.py").read_bytes())
+    # Только скрипт без реквизитов. Каталог остаётся 0700, файл монтируется отдельно для UID 10001.
+    target.chmod(0o644)
+    return target
+
+
+def proxy(app, uid, clients, deny, engines=SEARCH_ENGINES, *, source=None):
     """У разных ролей разные контейнеры, IP и списки доменов. Публикации портов нет."""
     name = "kodex-search-" + app + "-" + uid
-    source = HERE / "connect.py"
+    source = source or HERE / "connect.py"
     if app not in APPS or not engines or any(name not in ENGINES for name in engines):
         raise ValueError("Invalid application or search engines")
     mode = ",".join(engines) if app == "searxng" else "reader"
@@ -169,7 +180,7 @@ def credentials(state, uid):
 def values(images, proxies):
     return {"gatewayNamespace": SYSTEM, "managed": True, "edgeImage": images["edge"],
             "proxyIPv4": proxies["searxng"],
-            "searxng": {"enabled": True, "image": images["searxng"], "engines": ["bing"],
+            "searxng": {"enabled": True, "image": images["searxng"], "engines": list(SEARCH_ENGINES),
                         "serverSecret": "searxng-server", "edgeSecret": "searxng-edge"},
             "crawl4ai": {"enabled": True, "image": images["crawl4ai"], "proxyIPv4": proxies["crawl4ai"],
                          "edgeSecret": "crawl4ai-edge"}}
@@ -189,7 +200,8 @@ def install(cache, state, deny):
                                               "pod-security.kubernetes.io/enforce": "restricted"})
     create("NetworkPolicy", "search-default-deny", uid,
            spec={"podSelector": {}, "policyTypes": ["Ingress", "Egress"]})
-    proxies = {app: proxy(app, uid, clients, deny) for app in APPS}
+    source = proxy_source(state)
+    proxies = {app: proxy(app, uid, clients, deny, source=source) for app in APPS}
     credentials(state, uid)
     path = state / "values.json"
     path.write_text(json.dumps(values(images, proxies)))

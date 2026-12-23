@@ -49,6 +49,11 @@
 {{- end }}
 {{- end }}
 {{- if not (regexMatch $image $app.image) }}{{ fail "pin each application image by digest" }}{{ end }}
+{{- if hasKey $app "authorizationSecret" }}
+{{- $reserved := list $v.searxng.edgeSecret $v.crawl4ai.edgeSecret $v.searxng.serverSecret $v.searxng.braveSecret }}
+{{- $other := ternary $v.crawl4ai $v.searxng $search }}
+{{- if or (not (regexMatch $label $app.authorizationSecret)) (has $app.authorizationSecret $reserved) (eq $app.authorizationSecret (default "" $other.authorizationSecret)) }}{{ fail "provide a separate authorizationSecret per service" }}{{ end }}
+{{- end }}
 {{- if not (regexMatch $label $app.edgeSecret) }}{{ fail "provide a dedicated edgeSecret" }}{{ end }}
 {{- if and $search (not (regexMatch $label $app.serverSecret)) }}{{ fail "provide serverSecret for SearXNG" }}{{ end }}
 {{- $edge := tpl ($.Files.Get "files/edge.cfg") (dict "name" $name "port" (ternary 8080 11235 $search) "health" (ternary "/healthz" "/health" $search) "Template" $.Template) }}
@@ -225,12 +230,24 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
 {{- end }}
         - name: edge
+{{- if hasKey $app "authorizationSecret" }}
+          projected:
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: {{ $app.edgeSecret | quote }}
+                  items: [{key: tls.pem, path: tls.pem}]
+              - secret:
+                  name: {{ $app.authorizationSecret | quote }}
+                  items: [{key: authorization.sha256, path: authorization.sha256}]
+{{- else }}
           secret:
             secretName: {{ $app.edgeSecret | quote }}
             defaultMode: 288
             items:
               - {key: tls.pem, path: tls.pem}
               - {key: authorization.sha256, path: authorization.sha256}
+{{- end }}
         - name: config
           configMap: {name: {{ $name }}}
         - name: tmp
