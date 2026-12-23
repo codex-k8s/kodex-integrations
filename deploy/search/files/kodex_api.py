@@ -21,7 +21,11 @@ WORD = r"[^\W_]+"
 COMPOUND = re.compile(WORD + r"(?:[._:/+\-‐‑–—]" + WORD + r")*")
 # В запросах с несколькими цифровыми группами пробел не меняет порядок частей.
 # Короткую маркировку XR 007 12 A сохраняем целиком, включая суффикс A.
-QUERY_PART = re.compile(r"(?:[A-ZА-ЯЁ]{1,3}\s+)?\d+(?:\s+\d+)+(?:\s+[A-ZА-ЯЁ])?(?![\w]|[.:/+\-]\w)|" + COMPOUND.pattern)
+SEPARATOR = r"(?:\s+|[._:/+\-‐‑–—])"
+QUERY_PART = re.compile(
+    rf"(?:[A-ZА-ЯЁ]{{1,3}}{SEPARATOR})?\d+(?:{SEPARATOR}\d+)+(?:{SEPARATOR}[A-ZА-ЯЁ])?"
+    rf"(?!\w|[._:/+\-‐‑–—]\w)|{COMPOUND.pattern}"
+)
 FILE_SUFFIX = re.compile(r"\.(?:html?|pdf|jpe?g|png|gif|webp|avif|bmp|tiff?|svg)$", re.I)
 FAILURES = {"timeout", "access denied", "too many requests", "parsing error", "proxy error",
             "CAPTCHA", "server API error", "unavailable"}
