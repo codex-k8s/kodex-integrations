@@ -220,6 +220,31 @@ class Search(unittest.TestCase):
                 self.assertEqual([call[:4] for call in calls], [(q, lang, 2, n) for n in ("bing", "yandex")])
                 self.assertTrue(all(0 < call[-1] <= 6 for call in calls))
 
+    def test_spaced_identifiers_in_text_and_images(self):
+        for suffix in ("", " images"):
+            first, second = "bing" + suffix, "yandex" + suffix
+            for query, wrong, right in (
+                ("Паспорт 123 456 000", "Паспорт 456 123 000", "Паспорт 123-456-000"),
+                ("XR 007 12 A", "XR 12 007 B", "XR-007.12/A"),
+                ("XR 007 12 A", "XR 007 12 B", "XR00712A"),
+                ("Схема 001 020 блока", "Схема 020 001 блока", "Схема 001020 блока"),
+            ):
+                with self.subTest(category=suffix, query=query, wrong=wrong):
+                    args = {"q": query, "engines": first + "," + second}
+                    page = "https://example.org/catalog"
+                    rejected = {"engine": first, "title": wrong, "url": page, "img_src": page + ".jpg"}
+                    match = dict(rejected, engine=second, title=right)
+                    result, calls = self.run_search(args, {first: ([rejected], None), second: ([match], None)})
+                    self.assertEqual([call[3] for call in calls], [first, second])
+                    self.assertEqual(result["results"], [match])
+
+    def test_paid_engine_requires_explicit_choice(self):
+        profile = {"braveapi": ["general"]}
+        args = {"q": "Горы", "format": "json"}
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            api.plan(args, profile, "auto")
+        self.assertEqual(api.plan(dict(args, engines="braveapi"), profile, "auto")[-1], ["braveapi"])
+
     def test_identifier_boundaries_and_filenames(self):
         for suffix in ("", " images"):
             first, second = "bing" + suffix, "yandex" + suffix

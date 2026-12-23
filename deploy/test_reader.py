@@ -131,6 +131,22 @@ class ReaderTests(unittest.TestCase):
             "archive/lazy.jpg", "archive/original.jpg", "archive/gallery.jpg", "archive/standalone.jpg", "archive/detail.jpg")})
         self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_gallery_preserves_product_links(self):
+        for key in ("data-src", "data-full"):
+            with self.subTest(key=key):
+                page = "".join(f'<a href="/item/{i}" {key}="slide{i}.jpg"><img alt="Код {i}" src="thumb.jpg"></a>'
+                               for i in range(49))
+                page += '<a href="/product?a=private" data-src="last.jpg"></a>'
+                code, result = self.request(self.reply(page))
+                self.assertEqual(code, "200")
+                self.assertEqual(len(result["images"]), 50)
+                self.assertEqual(result["links"], [f"https://shop.example.org/item/{i}" for i in range(49)])
+                self.assertNotIn("private", json.dumps(result))
+                for i, image in enumerate(result["images"][:49]):
+                    self.assertTrue(image["url"].endswith(f"/slide{i}.jpg"))
+                    self.assertEqual(image["href"], result["links"][i])
+                    self.assertEqual(image["alt"], f"Код {i}")
+
     def test_base_origin_and_empty_base(self):
         source = "https://shop.example.org/section/index"
         origin = "https://cdn.example.org"

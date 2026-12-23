@@ -19,6 +19,9 @@ when where which who why with would could you и на по с о а в во от
 чем как что когда где зачем кто почему какой какие какая какое это можно ли мне""".split())
 WORD = r"[^\W_]+"
 COMPOUND = re.compile(WORD + r"(?:[._:/+\-‐‑–—]" + WORD + r")*")
+# В запросах с несколькими цифровыми группами пробел не меняет порядок частей.
+# Короткую маркировку XR 007 12 A сохраняем целиком, включая суффикс A.
+QUERY_PART = re.compile(r"(?:[A-ZА-ЯЁ]{1,3}\s+)?\d+(?:\s+\d+)+(?:\s+[A-ZА-ЯЁ])?(?![\w]|[.:/+\-]\w)|" + COMPOUND.pattern)
 FILE_SUFFIX = re.compile(r"\.(?:html?|pdf|jpe?g|png|gif|webp|avif|bmp|tiff?|svg)$", re.I)
 FAILURES = {"timeout", "access denied", "too many requests", "parsing error", "proxy error",
             "CAPTCHA", "server API error", "unavailable"}
@@ -51,10 +54,7 @@ def criteria(query):
     """Идентификаторы с цифрами требуют все части в исходном порядке и без потери нулей."""
     identifiers, words = [], set()
     query = normalize("NFKC", query)
-    if re.fullmatch(r"\d+(?:\s+\d+)+", query.strip()):
-        # Номер с пробелами ищем целиком, иначе перестановка групп тоже даст совпадение.
-        return [identifier(tokens(query))], words
-    for part in COMPOUND.findall(query):
+    for part in QUERY_PART.findall(query):
         parts = tokens(part)
         if any(c.isdigit() for c in part) or len(parts) > 1 and part.isupper():
             if len(parts) > 1:
@@ -163,6 +163,10 @@ def project(data, engines):
     return encode(output)
 
 
+class ExplicitEngineRequired(ValueError):
+    """Платный источник выбирают только по явному запросу."""
+
+
 def plan(args, engines, default):
     """Приоритет явного выбора, затем доступные бесплатные источники той же категории."""
     query = args.get("q", "")
@@ -188,7 +192,7 @@ def plan(args, engines, default):
         defaults = ("bing", "duckduckgo", "yandex")
     names = selected + [n for n in defaults if n in engines and n not in selected]
     if not names:
-        raise ValueError
+        raise ExplicitEngineRequired("explicit engine required")
     return query, lang, int(page), category, names
 
 
@@ -286,6 +290,8 @@ def create_app():
             if any(len(request.args.getlist(key)) != 1 for key in request.args):
                 raise ValueError
             profile = plan(request.args, names, settings["search"]["default_lang"])
+        except ExplicitEngineRequired:
+            return {"error": "no automatic search engine available, specify engines"}, 400
         except ValueError:
             return {"error": "invalid search parameters"}, 400
         body = search_page(*profile, names, fetch_engine)

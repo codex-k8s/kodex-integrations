@@ -131,7 +131,11 @@ class PageImages(HTMLParser):
             item["alt"] = alt
         if href:
             item["href"] = href
-        if url not in group or len(group[url]) == 1:
+        previous = group.setdefault(url, item)
+        # Вложенная миниатюра может добавить подпись к уже найденной карточке.
+        if href and previous.get("href") == href and alt:
+            previous.setdefault("alt", alt)
+        elif len(previous) == 1:
             group[url] = item
         return True
 
@@ -171,13 +175,14 @@ class PageImages(HTMLParser):
             self.base = public_url(self.base, href) or ""
         elif tag == "a":
             self.anchor = values.get("href")
-            self.href = public_url(self.base, self.anchor)
+            self.href = None if public_url(self.base, self.anchor, image=True) else public_url(self.base, self.anchor)
             for key in (*ORIGINAL_FIELDS, "data-src"):
                 if public_url(self.base, values.get(key), image=True):
                     self.anchor = values[key]
                     break
             self.title = label(values.get("title"))
-            if not self.add(0, self.anchor, self.title) and self.href and len(self.links_found) <= MAX_IMAGES:
+            self.add(0, self.anchor, self.title, self.href)
+            if self.href and len(self.links_found) <= MAX_IMAGES:
                 self.links_found.setdefault(self.href, None)
         elif tag == "picture":
             self.picture = []
@@ -198,7 +203,7 @@ class PageImages(HTMLParser):
             if alt.lower() in ("", "продукт", "товар", "product"):
                 alt = label(values.get("title")) or self.title or alt
             # В галерее ссылка вокруг миниатюры часто ведёт на полноразмерный оригинал.
-            if self.anchor and self.add(0, self.anchor, alt):
+            if self.anchor and self.add(0, self.anchor, alt, self.href):
                 return
             for key in ORIGINAL_FIELDS:
                 if self.add(0, values.get(key), alt, self.href):
